@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -30,6 +32,12 @@ APP_THEMES = ("system", "light", "dark")
 MULTIPV = 3
 
 
+def default_stockfish() -> str:
+    if sys.platform == "win32":  # no standard place: empty unless it's on the PATH
+        return shutil.which("stockfish") or ""
+    return "/usr/bin/stockfish"
+
+
 @dataclass
 class Settings:
     # Accounts: chess.com usernames; the first is the main account (only its new games are
@@ -39,7 +47,7 @@ class Settings:
     auto_refresh_min: int = 10  # check chess.com for new games every N minutes (0 = off)
     auto_queue_new: bool = True  # put new games at the front of the batch queue
     # Engine
-    stockfish_path: str = "/usr/bin/stockfish"
+    stockfish_path: str = field(default_factory=default_stockfish)
     threads: int = 4  # benchmarked: 8 threads (hyperthreading) was no faster than 4 on this CPU
     hash_mb: int = 256
     analysis_mode: str = "depth"  # "depth" or "time"
@@ -48,7 +56,7 @@ class Settings:
     quick_depth: int = 10  # quick first pass before the deep one (0 = no quick pass)
     live_depth: int = 24  # live engine stops (and caches) at this depth
     auto_analyse: bool = False  # start game analysis when a game is opened
-    batch_low_priority: bool = True  # batch Stockfish at idle CPU priority (SCHED_IDLE)
+    batch_low_priority: bool = True  # batch Stockfish at idle CPU priority
     # Board
     arrows: int = 3  # 0..MULTIPV
     show_eval_bar: bool = True

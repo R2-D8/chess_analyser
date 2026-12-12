@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import shutil
 
-import chess.engine
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout,
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from .config import APP_THEMES, BOARD_THEMES, MULTIPV, Settings
+from .engine import start_engine
 
 
 def _note(text: str) -> QLabel:
@@ -261,7 +261,7 @@ class SettingsDialog(QDialog):
     def _test_engine(self) -> None:
         path = self.sf_path.text().strip()
         try:
-            engine = chess.engine.SimpleEngine.popen_uci(path)
+            engine = start_engine(path)
             name = engine.id.get("name", "unknown engine")
             engine.quit()
             QMessageBox.information(self, "Stockfish", f"OK: {name}")

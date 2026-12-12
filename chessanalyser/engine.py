@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -51,8 +53,19 @@ def lines_from_infos(infos: list[dict]) -> tuple[int, list[dict]]:
     return depth, lines
 
 
-def open_engine(settings: Settings) -> chess.engine.SimpleEngine:
-    engine = chess.engine.SimpleEngine.popen_uci(settings.stockfish_path)
+def start_engine(path: str, low_priority: bool = False) -> chess.engine.SimpleEngine:
+    """Start a UCI engine. Windows: without a console window, and low_priority means idle priority
+    (on Linux set_idle_priority does that once the engine runs)."""
+    if sys.platform != "win32":
+        return chess.engine.SimpleEngine.popen_uci(path)
+    flags = subprocess.CREATE_NO_WINDOW
+    if low_priority:
+        flags |= subprocess.IDLE_PRIORITY_CLASS
+    return chess.engine.SimpleEngine.popen_uci(path, creationflags=flags)
+
+
+def open_engine(settings: Settings, low_priority: bool = False) -> chess.engine.SimpleEngine:
+    engine = start_engine(settings.stockfish_path, low_priority)
     opts = {}
     if "Threads" in engine.options:
         opts["Threads"] = max(1, int(settings.threads))
@@ -110,14 +123,15 @@ class GameAnalysisWorker(QThread):
             # At idle priority, a busy PC may give Stockfish no CPU time even to obey "stop", so
             # closing or pausing would hang: end it instead. Finished positions are already stored.
             try:
-                os.kill(self._pid, signal.SIGKILL)
+                # Windows has no SIGKILL; there SIGTERM ends the process at once too
+                os.kill(self._pid, getattr(signal, "SIGKILL", signal.SIGTERM))
             except OSError:
                 pass
 
     def run(self) -> None:
         s = self.settings
         try:
-            engine = open_engine(s)
+            engine = open_engine(s, self.low_priority)
         except Exception as e:  # noqa: BLE001 - shown to the user
             self.failed.emit(f"Could not start Stockfish ({s.stockfish_path}): {e}")
             return

@@ -1,9 +1,9 @@
 # Chess Analyser
 
-A Linux desktop app (PySide6/Qt) for reviewing your chess.com games with a local Stockfish: move badges, accuracy,
+A desktop app for Linux and Windows (PySide6/Qt) for reviewing your chess.com games with a local Stockfish: move badges, accuracy,
 eval graphs, engine arrows, variations and an analysis board. No chess.com login needed, only the username.
 
-## Setup
+## Setup on Linux
 
 Needs Python 3.10+ and Stockfish (Fedora: `sudo dnf install stockfish`, Debian/Ubuntu: `sudo apt install stockfish`).
 
@@ -19,6 +19,20 @@ python3 -m venv .venv
 
 On first start, add your chess.com username in Settings → Account. The app looks for Stockfish in `/usr/bin/stockfish`;
 if yours is elsewhere (on Debian/Ubuntu it is `/usr/games/stockfish`), change the path in Settings.
+
+## Setup on Windows
+
+1. Install [Python](https://www.python.org/downloads/) 3.10 or newer. If the installer offers "Add Python to PATH", tick it.
+2. Download [Stockfish](https://stockfishchess.org/download/) and unzip it somewhere permanent, outside the app's folder.
+3. On this GitHub page: Code → Download ZIP. Unzip it ("Extract all").
+4. Double-click `start.bat` in the unzipped folder. The first start downloads what the app needs, which takes a few
+   minutes; after that it just opens the app. If Windows shows a warning: More info → Run anyway.
+5. In the app, File → Settings: choose the Stockfish `.exe` (Engine → Browse…) and add your chess.com username (Account).
+
+To update: close the app, download the ZIP again and replace the old folder. Your games, analysis and settings are
+stored elsewhere, so they are kept.
+
+If the app doesn't open, look in `log.txt` in the data folder (see "Where data is stored").
 
 ## Keys
 
@@ -79,6 +93,9 @@ Right-click a variation move to delete it.
 
 - Settings: `~/.config/chess-analyser/`
 - Games, evaluations and variations: `~/.local/share/chess-analyser/chess.db`
+
+On Windows `~` is your user folder (`C:\Users\<name>`). `start.bat` also keeps the downloaded Python packages there, in
+`.local\share\chess-analyser\venv`.
 
 The piece sets in `chessanalyser/data/pieces` come from Lichess; authors are listed in
 [SOURCES.md](chessanalyser/data/pieces/SOURCES.md).
