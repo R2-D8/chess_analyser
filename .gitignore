@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Local data, if ever copied here (the app keeps it in ~/.local/share and ~/.config)
+*.db
+*.db-*
+learned_pieces.json
+
+# Editors
+.idea/
+.vscode/

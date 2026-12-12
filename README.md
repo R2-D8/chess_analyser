@@ -1,0 +1,84 @@
+# Chess Analyser
+
+A Linux desktop app (PySide6/Qt) for reviewing your chess.com games with a local Stockfish: move badges, accuracy,
+eval graphs, engine arrows, variations and an analysis board. No chess.com login needed, only the username.
+
+## Setup
+
+Needs Python 3.10+ and Stockfish (Fedora: `sudo dnf install stockfish`, Debian/Ubuntu: `sudo apt install stockfish`).
+
+```sh
+git clone https://github.com/R2-D8/chess_analyser.git
+cd chess_analyser
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m chessanalyser
+```
+
+`./install_desktop.sh` adds it to the app menu and the desktop (run it again if you move the folder).
+
+On first start, add your chess.com username in Settings → Account. The app looks for Stockfish in `/usr/bin/stockfish`;
+if yours is elsewhere (on Debian/Ubuntu it is `/usr/games/stockfish`), change the path in Settings.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| ← / → | previous / next move |
+| Home / End | first / last position |
+| F | flip the board |
+| Esc | back to the game list |
+| Ctrl+B | analysis board |
+| Ctrl+V | import a position from a screenshot (on the analysis board) |
+| Ctrl+, | settings |
+
+Right-click a variation move to delete it.
+
+## Features
+
+- Game-list screen: your recent games (current + previous month, "Load older month" for more), via chess.com's
+  public API. Each row shows result, accuracy and a small eval graph; click a row to open it, or click the
+  graph to open it at that move (← Games or Esc goes back).
+- "Analyse game": a quick shallow pass over the whole game first, then the deep pass refines each move.
+  Only Stockfish's best line is stored per position; extra lines (for 2–3 arrows) are computed live when
+  you look at a position, then stored too.
+- Multiple chess.com accounts: switch with the drop-down above the game list ("Add account…" adds one);
+  manage them (add, remove, make main) in Settings → Account. Each account keeps its cached games,
+  analysis, variations and its own batch queue; removing an account deletes no data. Only the active
+  account's queue runs, and only the main account's new games are queued automatically.
+- Batch queue (foldable panel on the game list): tick games, or right-click for bulk options, to have them
+  deep-analysed in the background while the app is open. The queue is stored in the database (it survives
+  restarts and reboots) and every finished position is saved, so nothing is lost when it's interrupted.
+  New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front.
+  The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own.
+- Move badges, chess.com style (default): Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy,
+  Mistake, Miss, Blunder, in chess.com-like colours. Graphs mark only mistakes, misses, blunders, greats and
+  brilliants. Chess.com's exact rules aren't public, so these are approximations (documented in
+  `analysis.classify_full`). Book = positions from Lichess's CC0 opening list (`chessanalyser/data/book.txt`).
+  Settings → Classification switches back to Lichess style (inaccuracy / mistake / blunder only).
+- Accuracy uses the Lichess formula.
+- Analysis board (button on the game list, "Analysis board" on a game, or File → Analysis board / Ctrl+B):
+  free analysis from the start position, a game position, or a position you set up with "Edit position"
+  (piece palette, side to move, castling, FEN). Moves form a variation tree. The live engine thinks to the
+  live depth; results are cached in memory only, never stored in the database.
+- Import from image (analysis board → "Import image", or Ctrl+V): reads a position from a screenshot of a
+  digital board, cropped or the whole window, from either side. No neural network: board grid detection,
+  piece silhouettes compared with 13 Lichess piece sets (`chessanalyser/data/pieces`, see SOURCES.md),
+  chess rules, orientation from the rank numbers (or the pieces), side to move from the last-move
+  highlight. Opens in edit mode to check; your fixes are remembered (`learned_pieces.json` in the data dir).
+- Board with top-N engine arrows (thicker = better), eval bar, eval graph and time-per-move graph (click to jump).
+- Hover a move in the engine lines to see a small board of the position at that point.
+- Move list in columns with the time spent per move (bars, like chess.com).
+- Captured pieces right above and below the board (under the player names in games), with the material lead (+N) for the side ahead, like chess.com. Also on the analysis board.
+- Play your own moves to explore variations; they're saved with the game. In variations the live engine runs
+  until the configured depth, then the result is stored so revisiting is instant.
+- Settings (File → Settings, Ctrl+,): accounts, Stockfish path/threads/hash, analysis depth or time,
+  live depth, arrows, eval bar, coordinates, board/app theme, classification thresholds.
+
+## Where data is stored
+
+- Settings: `~/.config/chess-analyser/`
+- Games, evaluations and variations: `~/.local/share/chess-analyser/chess.db`
+
+The piece sets in `chessanalyser/data/pieces` come from Lichess; authors are listed in
+[SOURCES.md](chessanalyser/data/pieces/SOURCES.md).

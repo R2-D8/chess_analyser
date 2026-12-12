@@ -1,0 +1,312 @@
+"""Stockfish workers running in background threads.
+
+GameAnalysisWorker: analyses a list of positions once (precomputed game analysis).
+LiveEngine: long-lived thread that analyses whatever position it is asked about,
+            stopping at a target depth; the newest request always wins.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import threading
+import time
+
+import chess
+import chess.engine
+from PySide6.QtCore import QThread, Signal
+
+from .config import MULTIPV, Settings
+
+
+class _IgnoreEndedEngines(logging.Filter):
+    """A cancelled batch Stockfish is ended on purpose: don't log python-chess's leftover error."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not isinstance(exc, chess.engine.EngineTerminatedError) and \
+            "EngineTerminatedError" not in record.getMessage()
+
+
+logging.getLogger("asyncio").addFilter(_IgnoreEndedEngines())
+
+
+def lines_from_infos(infos: list[dict]) -> tuple[int, list[dict]]:
+    """Convert engine output into (depth, lines). Scores from White's view."""
+    lines = []
+    depth = 0
+    for info in infos:
+        pv = info.get("pv")
+        score = info.get("score")
+        if not pv or score is None:
+            continue
+        w = score.white()
+        lines.append({
+            "move": pv[0].uci(),
+            "cp": w.score(),
+            "mate": w.mate(),
+            "pv": [m.uci() for m in pv[:16]],
+        })
+        depth = max(depth, info.get("depth", 0))
+    return depth, lines
+
+
+def open_engine(settings: Settings) -> chess.engine.SimpleEngine:
+    engine = chess.engine.SimpleEngine.popen_uci(settings.stockfish_path)
+    opts = {}
+    if "Threads" in engine.options:
+        opts["Threads"] = max(1, int(settings.threads))
+    if "Hash" in engine.options:
+        opts["Hash"] = max(16, int(settings.hash_mb))
+    engine.configure(opts)
+    return engine
+
+
+def set_idle_priority(engine: chess.engine.SimpleEngine) -> bool:
+    """Linux: run every Stockfish thread at idle priority (SCHED_IDLE). Its threads only get CPU time
+    no other program wants, so the PC stays responsive. Call after configure (Threads recreates them)."""
+    if not hasattr(os, "sched_setscheduler") or not hasattr(os, "SCHED_IDLE"):
+        return False
+    try:
+        pid = engine.transport.get_pid()
+        tids = [int(t) for t in os.listdir(f"/proc/{pid}/task")]
+    except Exception:  # noqa: BLE001
+        return False
+    ok = True
+    for tid in tids:
+        try:
+            os.sched_setscheduler(tid, os.SCHED_IDLE, os.sched_param(0))
+        except OSError:
+            ok = False
+    return ok
+
+
+class GameAnalysisWorker(QThread):
+    position_done = Signal(str, int, list)  # epd, depth, lines
+    alt_done = Signal(str, dict)  # epd, best line when the played (= engine's best) move is excluded
+    progress = Signal(str, int, int)  # pass name, done, total
+    failed = Signal(str)
+
+    def __init__(self, settings: Settings, passes: list[tuple[str, chess.engine.Limit, list]],
+                 multipv: int = 1, alt_limit: chess.engine.Limit | None = None, low_priority: bool = False):
+        """passes: (name, limit, items) run one after another, e.g. a quick pass then a deep one.
+
+        An item is a FEN, or {"fen", "played": uci | None, "alt_only": bool}: when the played move
+        turns out to be the engine's best, a short extra search without it finds the 2nd-best move
+        (needed to recognise "Great" moves). alt_only: the position is already analysed, only do that.
+        """
+        super().__init__()
+        self.settings = settings.copy()
+        self.passes = passes
+        self.multipv = multipv
+        self.alt_limit = alt_limit or chess.engine.Limit(depth=14)
+        self.low_priority = low_priority
+        self._cancel = False
+        self._pid: int | None = None
+
+    def cancel(self) -> None:
+        self._cancel = True
+        if self.low_priority and self._pid:
+            # At idle priority, a busy PC may give Stockfish no CPU time even to obey "stop", so
+            # closing or pausing would hang: end it instead. Finished positions are already stored.
+            try:
+                os.kill(self._pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def run(self) -> None:
+        s = self.settings
+        try:
+            engine = open_engine(s)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            self.failed.emit(f"Could not start Stockfish ({s.stockfish_path}): {e}")
+            return
+        if self.low_priority:
+            set_idle_priority(engine)
+            try:
+                self._pid = engine.transport.get_pid()
+            except Exception:  # noqa: BLE001
+                self._pid = None
+            if self._cancel:  # cancelled while starting
+                self.cancel()
+        try:
+            for name, limit, items in self.passes:
+                for i, item in enumerate(items):
+                    if self._cancel:
+                        return
+                    if isinstance(item, str):
+                        item = {"fen": item}
+                    board = chess.Board(item["fen"])
+                    played = item.get("played")
+                    best = played
+                    if not item.get("alt_only"):
+                        infos = self._search(engine, board, limit, self.multipv)
+                        if infos is None:
+                            return
+                        depth, lines = lines_from_infos(infos)
+                        self.position_done.emit(board.epd(), depth, lines)
+                        best = lines[0]["move"] if lines else None
+                    if played and best == played and board.legal_moves.count() > 1:
+                        others = [m for m in board.legal_moves if m.uci() != played]
+                        infos = self._search(engine, board, self.alt_limit, 1, others)
+                        if infos is None:
+                            return
+                        _depth, alt = lines_from_infos(infos)
+                        if alt:
+                            self.alt_done.emit(board.epd(), alt[0])
+                    self.progress.emit(name, i + 1, len(items))
+        except Exception as e:  # noqa: BLE001
+            if not self._cancel:  # a cancelled low-priority engine was ended on purpose
+                self.failed.emit(f"Stockfish error: {e}")
+        finally:
+            try:
+                engine.quit()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+    def _search(self, engine, board, limit, multipv, root_moves=None) -> list | None:
+        """Streamed search, so cancel (pause) takes effect at once. None if cancelled."""
+        with engine.analysis(board, limit, multipv=multipv, root_moves=root_moves) as search:
+            for _info in search:
+                if self._cancel:
+                    search.stop()
+                    break
+            infos = list(search.multipv)
+        return None if self._cancel else infos
+
+
+class LiveEngine(QThread):
+    # owner (who asked: "game" or "board"), epd, depth, lines
+    update = Signal(str, str, int, list)  # while thinking
+    finished_position = Signal(str, str, int, list)  # target depth reached
+    busy = Signal(bool)  # thinking started / stopped
+    failed = Signal(str)
+
+    def __init__(self, settings: Settings):
+        super().__init__()
+        self._settings = settings.copy()
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._request: tuple[str, int, int, str] | None = None
+        self._search: chess.engine.SimpleAnalysisResult | None = None  # running search, to interrupt it
+        self._quit = False
+        self._reconfigure = False
+
+    # --- called from the GUI thread ---------------------------------------
+    def analyse(self, fen: str, target_depth: int, multipv: int = MULTIPV, owner: str = "game") -> None:
+        with self._lock:
+            self._request = (fen, target_depth, multipv, owner)
+        self._interrupt()
+
+    def stop_analysis(self) -> None:
+        with self._lock:
+            self._request = None
+        self._interrupt()
+
+    def apply_settings(self, settings: Settings) -> None:
+        with self._lock:
+            self._settings = settings.copy()
+            self._reconfigure = True
+        self._interrupt()
+
+    def shutdown(self) -> None:
+        self._quit = True
+        self._interrupt()
+        self.wait(5000)
+
+    def _interrupt(self) -> None:
+        """Wake the worker and stop the running search now. Deep in a search Stockfish can stay silent
+        for seconds, so waiting for its next output would delay the first result of a new position."""
+        self._wake.set()
+        with self._lock:
+            if self._search is not None:
+                try:
+                    self._search.stop()
+                except chess.engine.EngineError:
+                    pass  # the engine just ended: the worker notices by itself
+
+    # --- worker thread ----------------------------------------------------------
+    def run(self) -> None:
+        engine: chess.engine.SimpleEngine | None = None
+        try:
+            while not self._quit:
+                self._wake.wait()
+                with self._lock:
+                    self._wake.clear()
+                    request = self._request
+                    self._request = None
+                    reconfigure = self._reconfigure
+                    self._reconfigure = False
+                    settings = self._settings
+                if self._quit:
+                    break
+                if reconfigure and engine is not None:
+                    engine.quit()
+                    engine = None
+                if request is None:
+                    self.busy.emit(False)
+                    continue
+                if engine is None:
+                    try:
+                        engine = open_engine(settings)
+                    except Exception as e:  # noqa: BLE001
+                        self.failed.emit(f"Could not start Stockfish ({settings.stockfish_path}): {e}")
+                        continue
+                self.busy.emit(True)
+                ok = self._think(engine, *request)
+                if not self._wake.is_set():
+                    self.busy.emit(False)  # nothing new queued: really idle
+                if not ok:
+                    try:
+                        engine.quit()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    engine = None
+        finally:
+            if engine is not None:
+                try:
+                    engine.quit()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _think(self, engine: chess.engine.SimpleEngine, fen: str, target_depth: int, multipv: int,
+               owner: str) -> bool:
+        """Analyse until target depth or a new request. Returns False if the engine broke."""
+        board = chess.Board(fen)
+        if board.is_game_over():
+            return True
+        epd = board.epd()
+        multipv = max(1, min(MULTIPV, multipv))
+        expected = min(multipv, board.legal_moves.count())
+        last_emit = 0.0
+        last_depth = 0
+        try:
+            with engine.analysis(board, chess.engine.Limit(depth=target_depth), multipv=multipv) as an:
+                with self._lock:
+                    self._search = an
+                try:
+                    # a request that came before _search was set couldn't stop this search: checked here
+                    if self._wake.is_set():
+                        an.stop()
+                    for info in an:
+                        if self._wake.is_set():
+                            break  # leaving the "with" stops the search
+                        if info.get("multipv", 1) != expected or "pv" not in info:
+                            continue
+                        depth, lines = lines_from_infos(an.multipv)
+                        now = time.monotonic()
+                        if len(lines) == expected and (depth > last_depth or now - last_emit > 0.5):
+                            self.update.emit(owner, epd, depth, lines)
+                            last_emit, last_depth = now, depth
+                finally:
+                    with self._lock:
+                        self._search = None
+                if not self._wake.is_set():
+                    depth, lines = lines_from_infos(an.multipv)
+                    if lines:
+                        self.finished_position.emit(owner, epd, depth, lines)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(f"Stockfish error: {e}")
+            return False
+        return True
