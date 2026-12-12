@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import chess
 import chess.svg
-from PySide6.QtCore import QByteArray, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, Signal
+from PySide6.QtCore import QByteArray, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, \
+    QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget
@@ -15,7 +17,17 @@ LAST_MOVE = QColor(155, 199, 0, 105)
 SELECTED = QColor(20, 85, 30, 120)
 DOT = QColor(20, 85, 30, 110)
 
+SLIDE_MS = 180  # how long a piece takes to slide to its new square
+
 _svg_cache: dict[str, QSvgRenderer] = {}
+
+
+@dataclass
+class _Slide:
+    """A piece on its way to a square. start: (file, rank), fractional if it was already moving."""
+    start: tuple[float, float]
+    piece: chess.Piece  # as drawn on the way: a promoting pawn is still a pawn
+    captured: chess.Piece | None = None  # stays on the target square until the piece arrives
 
 
 def piece_pixmap(piece: chess.Piece, size: int, dpr: float) -> QPixmap:
@@ -56,6 +68,17 @@ class BoardWidget(QWidget):
         self._drag_from: chess.Square | None = None
         self._drag_pos: QPointF | None = None
         self._pix: dict[tuple[str, int], QPixmap] = {}
+        # pieces slide to their new squares when the position changes
+        self.animate = True
+        self._slides: dict[chess.Square, _Slide] = {}  # by target square
+        self._dropped_on: chess.Square | None = None  # a piece dragged here by hand doesn't slide again
+        self._slide_anim = QVariantAnimation(self)
+        self._slide_anim.setDuration(SLIDE_MS)
+        self._slide_anim.setStartValue(0.0)
+        self._slide_anim.setEndValue(1.0)
+        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide_anim.valueChanged.connect(lambda _value: self.update())
+        self._slide_anim.finished.connect(self._slides_done)
         # edit mode (analysis board): place pieces freely
         self.edit_mode = False
         self.edit_piece: chess.Piece | None = None  # piece chosen in the palette (None = only move pieces)
@@ -64,10 +87,63 @@ class BoardWidget(QWidget):
 
     # --- public API ---------------------------------------------------------------
     def set_position(self, board: chess.Board, last_move: chess.Move | None) -> None:
+        if not self.edit_mode and last_move == self.last_move and board.fen() == self.board.fen():
+            return  # only a refresh (new engine results): keep a running slide, the selection or a drag
+        if self.animate and self.isVisible() and not self.edit_mode:
+            slides = self._find_slides(self.board, board, self.last_move, last_move)
+        else:
+            slides = {}
+        self._slide_anim.stop()
+        self._slides = slides
+        if slides:
+            self._slide_anim.start()
         self.board = board.copy(stack=False)
         self.last_move = last_move
         self.selected = None
         self._drag_from = None
+        self.update()
+
+    def _find_slides(self, old: chess.Board, new: chess.Board, old_move: chess.Move | None,
+                     new_move: chess.Move | None) -> dict[chess.Square, _Slide]:
+        """Which pieces went where between two positions: one move (either way) or a jump of several."""
+        before, after = old.piece_map(), new.piece_map()
+        left = {s: pc for s, pc in before.items() if after.get(s) != pc}
+        came = {s: pc for s, pc in after.items() if before.get(s) != pc}
+        pairs = sorted((chess.square_distance(a, b), a, b) for b, pc in came.items()
+                       for a, old_pc in left.items() if old_pc == pc)
+        source: dict[chess.Square, chess.Square] = {}  # target -> where it came from
+        for _dist, a, b in pairs:  # nearest first
+            if b not in source and a not in source.values():
+                source[b] = a
+        # promotions: the piece changes, so it isn't matched above
+        if new_move and new_move.promotion and before.get(new_move.from_square) == \
+                chess.Piece(chess.PAWN, old.turn) and new_move.to_square in came:
+            source.setdefault(new_move.to_square, new_move.from_square)
+        if old_move and old_move.promotion and after.get(old_move.from_square) == \
+                chess.Piece(chess.PAWN, new.turn) and old_move.from_square in came:
+            source.setdefault(old_move.from_square, old_move.to_square)  # taken back
+
+        slides = {}
+        for b, a in source.items():
+            if b == self._dropped_on:
+                continue
+            piece = chess.Piece(chess.PAWN, after[b].color) if before[a].piece_type == chess.PAWN else after[b]
+            there = before.get(b)
+            captured = there if there and there.color != piece.color and b not in source.values() else None
+            slides[b] = _Slide(self._slide_pos(a), piece, captured)
+        return slides
+
+    def _slide_pos(self, square: chess.Square) -> tuple[float, float]:
+        """(file, rank) where the piece of this square is drawn now."""
+        f, r = chess.square_file(square), chess.square_rank(square)
+        slide = self._slides.get(square)
+        if slide is None:
+            return f, r
+        t = self._slide_anim.currentValue()
+        return slide.start[0] + (f - slide.start[0]) * t, slide.start[1] + (r - slide.start[1]) * t
+
+    def _slides_done(self) -> None:
+        self._slides = {}
         self.update()
 
     def set_colors(self, light: str, dark: str) -> None:
@@ -101,8 +177,10 @@ class BoardWidget(QWidget):
         return sq, x0, (self.height() - 8 * sq) // 2
 
     def _square_rect(self, square: chess.Square) -> QRectF:
+        return self._rect_at(chess.square_file(square), chess.square_rank(square))
+
+    def _rect_at(self, f: float, r: float) -> QRectF:
         sq, x0, y0 = self._geom()
-        f, r = chess.square_file(square), chess.square_rank(square)
         col, row = (7 - f, r) if self.flipped else (f, 7 - r)
         return QRectF(x0 + col * sq, y0 + row * sq, sq, sq)
 
@@ -155,7 +233,14 @@ class BoardWidget(QWidget):
         for square, piece in self.board.piece_map().items():
             if square == self._drag_from and self._drag_pos is not None:
                 continue
-            p.drawPixmap(self._square_rect(square).topLeft(), self._pixmap(piece, sq))
+            slide = self._slides.get(square)
+            if slide is None:
+                p.drawPixmap(self._square_rect(square).topLeft(), self._pixmap(piece, sq))
+            elif slide.captured:
+                p.drawPixmap(self._square_rect(square).topLeft(), self._pixmap(slide.captured, sq))
+        for square, slide in self._slides.items():  # moving pieces pass over the others
+            if square != self._drag_from or self._drag_pos is None:
+                p.drawPixmap(self._rect_at(*self._slide_pos(square)).topLeft(), self._pixmap(slide.piece, sq))
 
         if self.selected is not None and not self.edit_mode:
             p.setPen(Qt.PenStyle.NoPen)
@@ -176,7 +261,7 @@ class BoardWidget(QWidget):
         for frm, to, width in reversed(self.arrows):
             self._paint_arrow(p, frm, to, width, sq)
 
-        if self.marker:
+        if self.marker and self.marker[0] not in self._slides:  # the badge appears when the piece arrives
             self._paint_marker(p, sq)
 
         if self._drag_from is not None and self._drag_pos is not None:
@@ -312,7 +397,11 @@ class BoardWidget(QWidget):
         if self.edit_mode:
             self._edit_release(src, target)
         elif target is not None and target != src:
-            self._try_move(src, target)
+            self._dropped_on = target
+            try:
+                self._try_move(src, target)
+            finally:
+                self._dropped_on = None
         self.update()
 
     # --- edit mode -------------------------------------------------------------------
@@ -401,6 +490,7 @@ class BoardPopup(QWidget):
         self.board = BoardWidget(self)
         self.board.show_eval_bar = False
         self.board.show_coords = False
+        self.board.animate = False  # the popup itself glides
         self.board.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.board.setMinimumSize(self.SIZE, self.SIZE)
         self.board.setGeometry(0, 0, self.SIZE, self.SIZE)

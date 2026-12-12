@@ -45,10 +45,11 @@ class _Canvas(QWidget):
 
     def contextMenuEvent(self, event) -> None:
         node = self.owner._hit(QPointF(event.pos()))
-        if node is None or node.parent is None or (node.is_mainline() and not self.owner.delete_mainline):
+        if node is None or node.parent is None or (self.owner.is_game_move(node)
+                                                          and not self.owner.delete_mainline):
             return
         menu = QMenu(self)
-        delete = menu.addAction("Delete from here" if node.is_mainline() else "Delete variation from here")
+        delete = menu.addAction("Delete from here" if self.owner.is_game_move(node) else "Delete variation from here")
         if menu.exec(event.globalPos()) is delete:
             self.owner.delete_requested.emit(node)
 
@@ -70,6 +71,7 @@ class MoveList(QScrollArea):
         self.max_spent = 1.0
         self.footer = ""
         self.show_times = True  # time-spent column (games only)
+        self.last_ply: int | None = None  # end of the game as played; moves after it are shown as variations
         self.delete_mainline = False  # may right-click delete main-line moves too (analysis board)
         self.move_font = QFont(self.font())
         self.move_font.setPointSizeF(self.font().pointSizeF() * 1.05)
@@ -80,6 +82,9 @@ class MoveList(QScrollArea):
         self.var_font.setPointSizeF(self.font().pointSizeF() * 0.95)
 
     # ------------------------------------------------------------------ model
+    def is_game_move(self, node: chess.pgn.GameNode) -> bool:
+        return node.is_mainline() and (self.last_ply is None or node.ply() <= self.last_ply)
+
     def render(self, game: chess.pgn.Game | None, current: chess.pgn.GameNode | None,
                classes: dict[int, str], spent: list[float | None]) -> None:
         self.items = []
@@ -98,6 +103,12 @@ class MoveList(QScrollArea):
         node: chess.pgn.GameNode = game
         row: dict | None = None
         while node.variations:
+            if self.last_ply is not None and node.ply() >= self.last_ply:
+                for own in node.variations:
+                    tokens = []
+                    self._line_tokens(own, board.copy(stack=False), tokens)
+                    self.items.append({"kind": "var", "tokens": tokens})
+                break
             main = node.variations[0]
             before = board.copy(stack=False)
             ply = main.ply()

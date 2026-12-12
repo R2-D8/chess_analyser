@@ -1,4 +1,4 @@
-"""Local SQLite storage: cached chess.com months, engine evaluations, variation trees."""
+"""Local SQLite storage: cached chess.com months, engine evaluations, batch queue."""
 from __future__ import annotations
 
 import json
@@ -19,9 +19,10 @@ CREATE TABLE IF NOT EXISTS evals (
     depth INTEGER NOT NULL,
     lines TEXT NOT NULL          -- JSON list of {move, cp, mate, pv}, scores from White's view
 );
-CREATE TABLE IF NOT EXISTS trees (
-    url TEXT PRIMARY KEY,        -- chess.com game URL
-    pgn TEXT NOT NULL            -- game PGN including the user's variations
+CREATE TABLE IF NOT EXISTS partial_lines (  -- live searches left before their target depth (display only)
+    epd TEXT PRIMARY KEY,
+    depth INTEGER NOT NULL,
+    lines TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS queue (
     account TEXT NOT NULL,       -- lower-case chess.com username: each account has its own queue
@@ -88,10 +89,24 @@ class Database:
         return (row[0], json.loads(row[1])) if row else None
 
     def get_evals(self, epds: list[str]) -> dict[str, tuple[int, list[dict]]]:
+        return self._get_lines("evals", epds)
+
+    def get_partials(self, epds: list[str]) -> dict[str, tuple[int, list[dict]]]:
+        return self._get_lines("partial_lines", epds)
+
+    def put_partial(self, epd: str, depth: int, lines: list[dict]) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO partial_lines VALUES (?,?,?)", (epd, depth, json.dumps(lines)))
+
+    def delete_partial(self, epd: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM partial_lines WHERE epd=?", (epd,))
+
+    def _get_lines(self, table: str, epds: list[str]) -> dict[str, tuple[int, list[dict]]]:
         out: dict[str, tuple[int, list[dict]]] = {}
         for i in range(0, len(epds), 500):
             chunk = epds[i : i + 500]
-            q = "SELECT epd, depth, lines FROM evals WHERE epd IN (%s)" % ",".join("?" * len(chunk))
+            q = "SELECT epd, depth, lines FROM %s WHERE epd IN (%s)" % (table, ",".join("?" * len(chunk)))
             for epd, depth, lines in self.conn.execute(q, chunk):
                 out[epd] = (depth, json.loads(lines))
         return out
@@ -120,15 +135,6 @@ class Database:
         with self.conn:
             self.conn.execute("UPDATE evals SET lines=? WHERE epd=?", (json.dumps(old[1] + [line]), epd))
         return True
-
-    # --- variation trees ---------------------------------------------------
-    def get_tree(self, url: str) -> str | None:
-        row = self.conn.execute("SELECT pgn FROM trees WHERE url=?", (url,)).fetchone()
-        return row[0] if row else None
-
-    def put_tree(self, url: str, pgn: str) -> None:
-        with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO trees VALUES (?,?)", (url, pgn))
 
     # --- analysed games ------------------------------------------------------
     def set_analysed(self, url: str, description: str) -> None:

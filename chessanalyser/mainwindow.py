@@ -31,6 +31,8 @@ from .sandbox import OWNER as BOARD_OWNER, AnalysisBoardPage
 from .settings_dialog import SettingsDialog
 from .theme import apply_theme
 
+PARTIAL_MIN_DEPTH = 12  # shallower unfinished live lines are not worth keeping
+
 
 @dataclass
 class NodeInfo:
@@ -60,10 +62,19 @@ class MainWindow(QMainWindow):
         self.game: chess.pgn.Game | None = None
         self.current: chess.pgn.GameNode | None = None
         self.mainline: list[chess.pgn.GameNode] = []
+        # The game as played (chess.com's PGN), never with your own moves: accuracy, graphs and analysis
+        # use this one. self.game also gets your variations, kept only while the game is open.
+        self.original: chess.pgn.Game | None = None
+        self._last_ply = 0  # of the game as played; your own moves can continue after it
+        self._game_epds: set[str] = set()  # its positions: only their evaluations are stored
         self.info: dict[int, NodeInfo] = {}  # id(node) -> info
         self.classes: dict[int, str] = {}  # id(node) -> classification
         self.evals: dict[str, tuple[int, list[dict]]] = {}  # epd -> (depth, lines)
         self.live: dict[str, tuple[int, list[dict]]] = {}  # in-progress live results
+        # Live searches left before their target depth, kept for arrows and lines only: they never
+        # count for accuracy or badges. Also in the database, until a full result replaces them.
+        self.partial: dict[str, tuple[int, list[dict]]] = {}
+        self._unsaved: set[str] = set()  # epds with live results not yet kept or finished
         self.clocks: list[float | None] = []
         self.spent: list[float | None] = []
         self.flipped = False
@@ -256,6 +267,7 @@ class MainWindow(QMainWindow):
             if w:
                 w.wait(10000)
         self.engine.shutdown()
+        self._keep_partials()
         self.batch.shutdown()
         super().closeEvent(event)
 
@@ -299,8 +311,10 @@ class MainWindow(QMainWindow):
         self.lines.hide_popup()
         self.sandbox.set_active(False)
         self.engine.stop_analysis()
+        self._keep_partials()
         self.games.invalidate_summaries()  # analysis may have changed
         self.stack.setCurrentIndex(0)
+        self._forget_variations()
         self.games.tree.setFocus()
 
     def _show_analysis(self) -> None:
@@ -315,6 +329,7 @@ class MainWindow(QMainWindow):
             self._board_return = index
         self.lines.hide_popup()
         self.engine.stop_analysis()
+        self._keep_partials()
         self.sandbox.back.setText("← Game" if self._board_return == 1 else "← Games")
         self.sandbox.back.setToolTip(f"Back to the {'game' if self._board_return == 1 else 'game list'} (Esc)")
         if board is not None:
@@ -340,15 +355,17 @@ class MainWindow(QMainWindow):
             self._goto_ply(ply if ply is not None else 0)
             return
         self._stop_game_analysis()
-        pgn = self.db.get_tree(g["url"]) or g["pgn"]
-        game = chess.pgn.read_game(io.StringIO(pgn))
+        game = chess.pgn.read_game(io.StringIO(g["pgn"]))
         if game is None:
             QMessageBox.warning(self, APP_NAME, "Could not read this game's PGN.")
             return
         self.game_info = g
         self.game = game
         self.mainline = [game, *game.mainline()]
+        self.original = chess.pgn.read_game(io.StringIO(g["pgn"]))
+        self._last_ply = self.moves.last_ply = self.mainline[-1].ply()
         self.clocks, self.spent = an.clock_data(game)
+        self._keep_partials()
         self.live.clear()
         colour = "white"
         if self.settings.username:
@@ -360,7 +377,10 @@ class MainWindow(QMainWindow):
         self.game_title.setText(game_header(g, game).replace("<br>", " &nbsp;·&nbsp; ", 1).split("<br>")[0]
                                 + f" &nbsp;·&nbsp; <span style='color:gray'>{time_label(g)}</span>")
         self._rebuild_tree()
-        self.evals = self.db.get_evals(list({i.epd for i in self.info.values()}))
+        self._game_epds = {i.epd for i in self.info.values()}
+        epds = list(self._game_epds)
+        self.evals = self.db.get_evals(epds)
+        self.partial = self.db.get_partials(epds)
         self._refresh_all()
         self._show_analysis()
         if self.settings.auto_analyse:
@@ -380,10 +400,23 @@ class MainWindow(QMainWindow):
                 b.push(child.move)
                 stack.append((child, b))
 
-    def _save_tree(self) -> None:
-        if self.game and self.game_info:
-            exporter = chess.pgn.StringExporter(headers=True, variations=True, comments=True)
-            self.db.put_tree(self.game_info["url"], self.game.accept(exporter))
+    def _is_game_move(self, node: chess.pgn.GameNode) -> bool:
+        """Part of the game as played (or its start), not one of your own moves."""
+        return node.is_mainline() and node.ply() <= self._last_ply
+
+    def _forget_variations(self) -> None:
+        """The game was closed: back to the moves as played. A running analysis goes on."""
+        if self.game is None:
+            return
+        if self.current is not None:
+            self.current = self.mainline[self._mainline_ply(self.current)]
+        for node, following in zip(self.mainline, [*self.mainline[1:], None]):
+            node.variations = [following] if following is not None else []
+        self._rebuild_tree()
+        self.live.clear()
+        self.evals = {e: v for e, v in self.evals.items() if e in self._game_epds}
+        self.partial = {e: v for e, v in self.partial.items() if e in self._game_epds}
+        self._refresh_all()
 
     # ================================================================ analysis state
     def _recompute(self) -> None:
@@ -437,7 +470,7 @@ class MainWindow(QMainWindow):
             self._summary = None
             return
         self._update_analyse_button()
-        s = an.mainline_summary(self.game, self._entry,
+        s = an.mainline_summary(self.original, self._entry,
                                 (self.settings.inaccuracy, self.settings.mistake, self.settings.blunder))
         self._summary = s
         status = "" if s["evaluated"] == s["positions"] else \
@@ -458,7 +491,7 @@ class MainWindow(QMainWindow):
 
     def _mainline_ply(self, node: chess.pgn.GameNode) -> int:
         """Ply of the node, or of the mainline position a variation branches from."""
-        while not node.is_mainline():
+        while not self._is_game_move(node):
             node = node.parent
         return node.ply()
 
@@ -475,6 +508,7 @@ class MainWindow(QMainWindow):
         node = self.current
         info = self.info[id(node)]
         board = info.board
+        self._keep_partials(except_epd=info.epd)
         self.board.set_flipped(self.flipped)
         self.board.set_position(board, node.move if node.parent else None)
 
@@ -504,20 +538,21 @@ class MainWindow(QMainWindow):
         self.time_graph.set_current(ply)
 
         # live engine:
-        # - in your own variations: think to the live depth (with as many lines as arrows)
+        # - in your own variations (also moves after the game's end): think to the live depth (with as
+        #   many lines as arrows), also while "Analyse game" runs (that has its own Stockfish, so both go on side by side)
         # - on game moves: stored analysis has only the best line; extra lines for the arrows are
-        #   computed live to the same depth, then stored
+        #   computed live to the same depth, then stored (not while "Analyse game" runs)
         live_running = False
         on_screen = self.stack.currentIndex() == 1
-        if on_screen and not board.is_game_over() and self.worker is None:
+        if on_screen and not board.is_game_over():
             want = max(1, min(self.settings.arrows, MULTIPV, board.legal_moves.count()))
             cached = self.evals.get(info.epd)
             target = 0
-            if not node.is_mainline():
+            if not self._is_game_move(node):
                 target = max(self.settings.live_depth, cached[0] if cached else 0)
                 if cached and cached[0] >= target and len(cached[1]) >= want:
                     target = 0
-            elif cached and len(cached[1]) < want:
+            elif self.worker is None and cached and len(cached[1]) < want:
                 target = cached[0]
             if target:
                 self.engine.analyse(board.fen(), target, want)
@@ -527,13 +562,34 @@ class MainWindow(QMainWindow):
         self._show_engine(board, info, live_running)
 
     def _display_entry(self, epd: str) -> tuple[int, list[dict]] | None:
-        """For arrows/lines: stored best line plus extra lines from a live search in progress."""
+        """For arrows/lines: stored best line plus extra lines from a live search (running or left early)."""
         cached = self.evals.get(epd)
-        live = self.live.get(epd)
+        live = self._deepest_live(epd)
         if cached and live and len(live[1]) > len(cached[1]) and live[0] >= min(cached[0], 12):
             best = cached[1][0]
             return cached[0], [best] + [ln for ln in live[1] if ln["move"] != best["move"]][:MULTIPV - 1]
-        return self._entry(epd)
+        entry = self._entry(epd)
+        return live if live and (not entry or live[0] > entry[0]) else entry
+
+    def _deepest_live(self, epd: str) -> tuple[int, list[dict]] | None:
+        """The running search's lines, or the ones kept from an earlier visit while those are deeper."""
+        live, partial = self.live.get(epd), self.partial.get(epd)
+        return partial if partial and (not live or partial[0] > live[0]) else live
+
+    def _keep_partials(self, except_epd: str | None = None) -> None:
+        """Keep the lines of live searches left before their target depth, to show them next time."""
+        for epd in [e for e in self._unsaved if e != except_epd]:
+            self._unsaved.discard(epd)
+            live, cached, old = self.live.get(epd), self.evals.get(epd), self.partial.get(epd)
+            if not live or live[0] < PARTIAL_MIN_DEPTH or len(live[1]) < 2:
+                continue
+            if cached and cached[0] >= live[0] and len(cached[1]) >= len(live[1]):
+                continue
+            if old and (old[0], len(old[1])) >= (live[0], len(live[1])):
+                continue
+            self.partial[epd] = live
+            if epd in self._game_epds:
+                self.db.put_partial(epd, *live)
 
     def _show_engine(self, board: chess.Board, info: NodeInfo, live_running: bool) -> None:
         entry = self._entry(info.epd)
@@ -551,7 +607,11 @@ class MainWindow(QMainWindow):
                                    "board to start the live engine.</i>")
         else:
             source = "live, thinking…" if live_running else "stored"
-            self.lines.show_lines(board, entry[1], f"Depth {entry[0]} · {source}")
+            cached, extra = self.evals.get(info.epd), self._deepest_live(info.epd)
+            # extra lines may come from a shallower search than the best line: say so
+            more = f" (other lines: {extra[0]})" if cached and extra and entry[0] == cached[0] \
+                and len(entry[1]) > len(cached[1]) and extra[0] < cached[0] else ""
+            self.lines.show_lines(board, entry[1], f"Depth {entry[0]}{more} · {source}")
 
     # ================================================================ navigation
     def go_to(self, node: chess.pgn.GameNode) -> None:
@@ -575,7 +635,8 @@ class MainWindow(QMainWindow):
 
     def go_last(self) -> None:
         if self.current is not None:
-            self.go_to(self.current.end())
+            # in the game: its last move, not your own moves after it
+            self.go_to(self.mainline[-1] if self._is_game_move(self.current) else self.current.end())
 
     def flip(self) -> None:
         self.flipped = not self.flipped
@@ -602,12 +663,12 @@ class MainWindow(QMainWindow):
         cached = self.db.get_eval(b.epd())
         if cached:
             self.evals[b.epd()] = cached
-        self._save_tree()
+        self.partial.update(self.db.get_partials([b.epd()]))
         self.current = child
         self._refresh_all()
 
     def _delete_variation(self, node: chess.pgn.GameNode) -> None:
-        if node.is_mainline() or node.parent is None:
+        if self._is_game_move(node):
             return
         cur = self.current
         while cur is not None:
@@ -617,7 +678,6 @@ class MainWindow(QMainWindow):
             cur = cur.parent
         node.parent.remove_variation(node)
         self._rebuild_tree()
-        self._save_tree()
         self._refresh_all()
 
     # ================================================================ game analysis
@@ -643,7 +703,6 @@ class MainWindow(QMainWindow):
             self._game_fully_analysed(url, desc)
             self.statusBar().showMessage("All positions are already analysed.", 4000)
             return
-        self.engine.stop_analysis()
         self.batch.pause(MANUAL)  # the batch waits; it resumes when this analysis ends
         worker = GameAnalysisWorker(s, passes, multipv=1, alt_limit=alt_limit(s))
         worker.alt_done.connect(self._alt_done)
@@ -659,6 +718,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(True)
         self.analyse_btn.setText("Cancel")
         worker.start()
+        self._refresh_position()  # the live engine goes on in a variation, stops on a game move
 
     def _positions_to_analyse(self) -> tuple[list[dict], list[str]]:
         """Deep-pass items still to do (incl. 2nd-best checks), and FENs needing the quick pass."""
@@ -744,6 +804,7 @@ class MainWindow(QMainWindow):
     # ================================================================ live engine
     def _live_update(self, epd: str, depth: int, lines: list) -> None:
         self.live[epd] = (depth, lines)
+        self._unsaved.add(epd)
         if self.current is not None and self.info[id(self.current)].epd == epd:
             info = self.info[id(self.current)]
             info.win = an.position_win_pct(info.board, self._entry(epd))
@@ -751,10 +812,18 @@ class MainWindow(QMainWindow):
 
     def _live_done(self, epd: str, depth: int, lines: list) -> None:
         self.live.pop(epd, None)
-        self.db.put_eval(epd, depth, lines)
-        stored = self.db.get_eval(epd)
-        if stored:
-            self.evals[epd] = stored
+        self._unsaved.discard(epd)
+        self.partial.pop(epd, None)  # the full result replaces it
+        if epd in self._game_epds:
+            self.db.delete_partial(epd)
+            self.db.put_eval(epd, depth, lines)
+            stored = self.db.get_eval(epd)
+            if stored:
+                self.evals[epd] = stored
+        else:  # a variation: only remembered while the game is open
+            old = self.evals.get(epd)
+            if not old or (depth, len(lines)) > (old[0], len(old[1])):
+                self.evals[epd] = (depth, lines)
         if self.game is not None:
             self._recompute()
             self.moves.render(self.game, self.current, self.classes, self.spent)
@@ -770,7 +839,7 @@ class MainWindow(QMainWindow):
 
     def switch_account(self, name: str) -> None:
         """Show another account's games and run its queue. Nothing is deleted: months, analysis,
-        variations and each account's queue stay in the database."""
+        and each account's queue stay in the database."""
         self.settings.username = name
         self.settings.save()
         self.batch.set_account(name)

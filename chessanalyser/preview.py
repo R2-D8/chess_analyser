@@ -42,8 +42,7 @@ def game_header(g: dict, game: chess.pgn.Game) -> str:
 
 def stored_summary(db: Database, g: dict, thresholds: tuple[float, float, float]) -> dict | None:
     """Mainline summary of a game from stored evaluations, or None if nothing is evaluated."""
-    pgn = db.get_tree(g["url"]) or g["pgn"]
-    game = chess.pgn.read_game(io.StringIO(pgn))
+    game = chess.pgn.read_game(io.StringIO(g["pgn"]))
     if game is None:
         return None
     board = game.board()

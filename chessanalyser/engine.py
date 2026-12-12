@@ -203,42 +203,50 @@ class LiveEngine(QThread):
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._request: tuple[str, int, int, str] | None = None
+        self._active: tuple[str, int, int, str] | None = None  # request waiting or being searched
         self._search: chess.engine.SimpleAnalysisResult | None = None  # running search, to interrupt it
         self._quit = False
         self._reconfigure = False
 
     # --- called from the GUI thread ---------------------------------------
     def analyse(self, fen: str, target_depth: int, multipv: int = MULTIPV, owner: str = "game") -> None:
+        request = (fen, target_depth, multipv, owner)
         with self._lock:
-            self._request = (fen, target_depth, multipv, owner)
-        self._interrupt()
+            if request == self._active:
+                return  # already on it: a screen refresh must not restart the search
+            self._request = self._active = request
+            self._interrupt()
 
     def stop_analysis(self) -> None:
         with self._lock:
-            self._request = None
-        self._interrupt()
+            self._request = self._active = None
+            self._interrupt()
 
     def apply_settings(self, settings: Settings) -> None:
         with self._lock:
             self._settings = settings.copy()
             self._reconfigure = True
-        self._interrupt()
+            self._active = None  # this ends the running search, so it may be asked for again
+            self._interrupt()
 
     def shutdown(self) -> None:
         self._quit = True
-        self._interrupt()
+        with self._lock:
+            self._interrupt()
         self.wait(5000)
 
     def _interrupt(self) -> None:
         """Wake the worker and stop the running search now. Deep in a search Stockfish can stay silent
-        for seconds, so waiting for its next output would delay the first result of a new position."""
+        for seconds, so waiting for its next output would delay the first result of a new position.
+
+        Call with the lock held, in the same block that sets the request: if the worker could take the
+        request before the wake-up, it would mistake that late wake-up for a newer request and drop it."""
         self._wake.set()
-        with self._lock:
-            if self._search is not None:
-                try:
-                    self._search.stop()
-                except chess.engine.EngineError:
-                    pass  # the engine just ended: the worker notices by itself
+        if self._search is not None:
+            try:
+                self._search.stop()
+            except chess.engine.EngineError:
+                pass  # the engine just ended: the worker notices by itself
 
     # --- worker thread ----------------------------------------------------------
     def run(self) -> None:
@@ -266,9 +274,11 @@ class LiveEngine(QThread):
                         engine = open_engine(settings)
                     except Exception as e:  # noqa: BLE001
                         self.failed.emit(f"Could not start Stockfish ({settings.stockfish_path}): {e}")
+                        self._clear_active(request)
                         continue
                 self.busy.emit(True)
                 ok = self._think(engine, *request)
+                self._clear_active(request)
                 if not self._wake.is_set():
                     self.busy.emit(False)  # nothing new queued: really idle
                 if not ok:
@@ -283,6 +293,12 @@ class LiveEngine(QThread):
                     engine.quit()
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _clear_active(self, request: tuple[str, int, int, str]) -> None:
+        """The request ended. "is": an equal request made in the meantime must stay active."""
+        with self._lock:
+            if self._active is request:
+                self._active = None
 
     def _think(self, engine: chess.engine.SimpleEngine, fen: str, target_depth: int, multipv: int,
                owner: str) -> bool:

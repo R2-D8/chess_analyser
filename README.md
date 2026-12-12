@@ -55,10 +55,11 @@ Right-click a variation move to delete it.
   graph to open it at that move (← Games or Esc goes back).
 - "Analyse game": a quick shallow pass over the whole game first, then the deep pass refines each move.
   Only Stockfish's best line is stored per position; extra lines (for 2–3 arrows) are computed live when
-  you look at a position, then stored too.
+  you look at a position, then stored too. If you move on before they're finished, the lines found so far are
+  kept (from depth 12) and shown next time, while the engine continues to the full depth.
 - Multiple chess.com accounts: switch with the drop-down above the game list ("Add account…" adds one);
   manage them (add, remove, make main) in Settings → Account. Each account keeps its cached games,
-  analysis, variations and its own batch queue; removing an account deletes no data. Only the active
+  analysis and its own batch queue; removing an account deletes no data. Only the active
   account's queue runs, and only the main account's new games are queued automatically.
 - Batch queue (foldable panel on the game list): tick games, or right-click for bulk options, to have them
   deep-analysed in the background while the app is open. The queue is stored in the database (it survives
@@ -80,19 +81,23 @@ Right-click a variation move to delete it.
   piece silhouettes compared with 13 Lichess piece sets (`chessanalyser/data/pieces`, see SOURCES.md),
   chess rules, orientation from the rank numbers (or the pieces), side to move from the last-move
   highlight. Opens in edit mode to check; your fixes are remembered (`learned_pieces.json` in the data dir).
+- Pieces slide to their new squares when you step through a game, jump to a move or click a move on the board.
 - Board with top-N engine arrows (thicker = better), eval bar, eval graph and time-per-move graph (click to jump).
 - Hover a move in the engine lines to see a small board of the position at that point.
 - Move list in columns with the time spent per move (bars, like chess.com).
 - Captured pieces right above and below the board (under the player names in games), with the material lead (+N) for the side ahead, like chess.com. Also on the analysis board.
-- Play your own moves to explore variations; they're saved with the game. In variations the live engine runs
-  until the configured depth, then the result is stored so revisiting is instant.
+- Play your own moves to explore variations; they're kept while the game is open and forgotten when you go back
+  to the game list, open another game or close the app. They never count for accuracy, graphs or game analysis:
+  those only use the game as played on chess.com. In variations the live engine runs until the configured depth;
+  the result is remembered as long as the variation is. This also works while
+  "Analyse game" runs: the analysis continues in the background (each uses its own Stockfish).
 - Settings (File → Settings, Ctrl+,): accounts, Stockfish path/threads/hash, analysis depth or time,
   live depth, arrows, eval bar, coordinates, board/app theme, classification thresholds.
 
 ## Where data is stored
 
 - Settings: `~/.config/chess-analyser/`
-- Games, evaluations and variations: `~/.local/share/chess-analyser/chess.db`
+- Games and evaluations: `~/.local/share/chess-analyser/chess.db`
 
 On Windows `~` is your user folder (`C:\Users\<name>`). `start.bat` also keeps the downloaded Python packages there, in
 `.local\share\chess-analyser\venv`.

@@ -81,9 +81,8 @@ def _after(board: chess.Board, move: chess.Move) -> str:
     return b.epd()
 
 
-def game_boards(db: Database, g: dict) -> list[chess.Board]:
-    pgn = db.get_tree(g["url"]) or g["pgn"]
-    game = chess.pgn.read_game(io.StringIO(pgn))
+def game_boards(g: dict) -> list[chess.Board]:
+    game = chess.pgn.read_game(io.StringIO(g["pgn"]))
     if game is None:
         return []
     boards = [game.board()]
@@ -224,7 +223,7 @@ class BatchManager(QObject):
         s = self.settings
         while self.queue:
             g = self.queue[0]
-            boards = game_boards(self.db, g)
+            boards = game_boards(g)
             stored = self.db.get_evals([b.epd() for b in boards])
             items, _quick = plan_game(boards, stored, s)
             if not items:  # already done (e.g. analysed manually)
