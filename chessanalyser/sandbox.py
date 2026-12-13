@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from . import analysis as an
 from .board import BoardArea, BoardWidget, piece_pixmap
-from .config import MULTIPV, Settings
+from .config import MULTIPV, PIECE_SETS, Settings
 from .enginelines import EngineLines, engine_arrows, eval_label
 from .movelist import MoveList
 
@@ -80,12 +80,12 @@ class _EditPanel(QWidget):
                 b = QToolButton()
                 b.setCheckable(True)
                 b.setFixedSize(48, 48)
-                b.setIcon(QIcon(piece_pixmap(piece, 40, self.devicePixelRatioF())))
                 b.setIconSize(b.size() * 0.8)
                 b.setToolTip(f"{'White' if color else 'Black'} {chess.piece_name(pt)}")
                 self.group.addButton(b)
                 self.pieces[b] = piece
                 grid.addWidget(b, row, col + 1)
+        self.set_piece_set(PIECE_SETS[0])
         hand.setChecked(True)
         self.group.buttonToggled.connect(self._picked)
 
@@ -147,6 +147,11 @@ class _EditPanel(QWidget):
         layout.addWidget(self.notes)
         layout.addWidget(self.problems)
         layout.addStretch(1)
+
+    def set_piece_set(self, piece_set: str) -> None:
+        for button, piece in self.pieces.items():
+            if piece is not None:
+                button.setIcon(QIcon(piece_pixmap(piece, 40, self.devicePixelRatioF(), piece_set)))
 
     def _picked(self, button, checked: bool) -> None:
         if checked:
@@ -273,6 +278,7 @@ class AnalysisBoardPage(QWidget):
 
         # right: engine lines + moves, or the edit panel
         self.lines = EngineLines(self.board)
+        self.lines.line_clicked.connect(self._play_moves)
         self.moves = MoveList()
         self.moves.show_times = False
         self.moves.delete_mainline = True
@@ -321,13 +327,10 @@ class AnalysisBoardPage(QWidget):
             self.lines.hide_popup()
             self.engine.stop_analysis()
 
-    def apply_settings(self, settings: Settings, light: str, dark: str) -> None:
+    def apply_settings(self, settings: Settings) -> None:
         self.settings = settings
-        self.board.set_colors(light, dark)
-        self.board.show_coords = settings.show_coords
-        self.board.show_eval_bar = settings.show_eval_bar
-        self.board_area.relayout()
-        self.board.update()
+        self.board_area.apply_settings(settings)
+        self.edit_panel.set_piece_set(self.board.piece_set)
         if self.active:
             self.refresh()
 
@@ -340,6 +343,7 @@ class AnalysisBoardPage(QWidget):
             game.setup(board)
         self.game = game
         self.current = game
+        self.board.clear_drawings()
         if flipped is not None:
             self.flipped = flipped
         self._rebuild()
@@ -481,17 +485,26 @@ class AnalysisBoardPage(QWidget):
         self.board_area.show_material(self.board.board, self.flipped)
 
     def _on_board_move(self, move: chess.Move) -> None:
+        self._play_moves([move])
+
+    def _play_moves(self, moves: list[chess.Move]) -> None:
+        """Go to the position after these moves, adding the ones that aren't in the tree yet."""
         node = self.current
-        for child in node.variations:
-            if child.move == move:
-                self.go_to(child)
-                return
-        child = node.add_variation(move)
-        b = self.info[id(node)].board.copy(stack=False)
-        b.push(move)
-        self.info[id(child)] = _Info(b, b.epd())
-        self.current = child
-        self.refresh()
+        added = False
+        for move in moves:
+            child = next((c for c in node.variations if c.move == move), None)
+            if child is None:
+                child = node.add_variation(move)
+                b = self.info[id(node)].board.copy(stack=False)
+                b.push(move)
+                self.info[id(child)] = _Info(b, b.epd())
+                added = True
+            node = child
+        if added:
+            self.current = node
+            self.refresh()
+        else:
+            self.go_to(node)
 
     def _delete_from(self, node: chess.pgn.GameNode) -> None:
         if node.parent is None:

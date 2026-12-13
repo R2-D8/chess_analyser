@@ -19,7 +19,7 @@ from . import analysis as an
 from .board import BoardArea, BoardWidget
 from .chesscom import result_for, time_label
 from .batch import LIVE, MANUAL, BatchManager, alt_limit, deep_limit, describe, plan_game
-from .config import APP_ID, APP_NAME, BOARD_THEMES, MULTIPV, Settings
+from .config import APP_ID, APP_NAME, MULTIPV, Settings
 from .db import Database
 from .engine import GameAnalysisWorker, LiveEngine
 from .enginelines import EngineLines, engine_arrows, eval_label
@@ -29,6 +29,7 @@ from .movelist import MoveList
 from .preview import game_header, player_name, summary_table
 from .sandbox import OWNER as BOARD_OWNER, AnalysisBoardPage
 from .settings_dialog import SettingsDialog
+from .sounds import Sounds
 from .theme import apply_theme
 
 PARTIAL_MIN_DEPTH = 12  # shallower unfinished live lines are not worth keeping
@@ -179,6 +180,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.progress.setFormat("%v / %m positions")
         self.lines = EngineLines(self.board)
+        self.lines.line_clicked.connect(self._play_moves)
         self.moves = MoveList()
         self.moves.node_clicked.connect(self.go_to)
         self.moves.delete_requested.connect(self._delete_variation)
@@ -228,6 +230,9 @@ class MainWindow(QMainWindow):
         self._board_return = 0  # screen to go back to
         self.stack.addWidget(self.sandbox)
         self.setCentralWidget(self.stack)
+        self.sounds = Sounds(self)
+        for board in (self.board, self.sandbox.board):
+            board.move_shown.connect(self.sounds.play)
 
         # keyboard shortcuts only on the analysis screen
         self.board.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -296,14 +301,10 @@ class MainWindow(QMainWindow):
         s = self.settings
         an.apply_style(s.classification_style)
         apply_theme(s.app_theme)
-        light, dark = BOARD_THEMES.get(s.board_theme, BOARD_THEMES["Brown"])
-        self.board.set_colors(light, dark)
-        self.board.show_coords = s.show_coords
-        self.board.show_eval_bar = s.show_eval_bar
-        self.board_area.relayout()
-        self.board.update()
+        self.board_area.apply_settings(s)
+        self.sounds.sound_set = s.sounds
         self.games.set_thresholds((s.inaccuracy, s.mistake, s.blunder))
-        self.sandbox.apply_settings(s, light, dark)
+        self.sandbox.apply_settings(s)
         self.games.set_auto_refresh(s.auto_refresh_min)
 
     # ================================================================ opening games
@@ -361,6 +362,7 @@ class MainWindow(QMainWindow):
             return
         self.game_info = g
         self.game = game
+        self.board.clear_drawings()
         self.mainline = [game, *game.mainline()]
         self.original = chess.pgn.read_game(io.StringIO(g["pgn"]))
         self._last_ply = self.moves.last_ply = self.mainline[-1].ply()
@@ -406,6 +408,7 @@ class MainWindow(QMainWindow):
 
     def _forget_variations(self) -> None:
         """The game was closed: back to the moves as played. A running analysis goes on."""
+        self.board.clear_drawings()
         if self.game is None:
             return
         if self.current is not None:
@@ -649,23 +652,32 @@ class MainWindow(QMainWindow):
 
     # ================================================================ variations
     def _on_board_move(self, move: chess.Move) -> None:
+        self._play_moves([move])
+
+    def _play_moves(self, moves: list[chess.Move]) -> None:
+        """Go to the position after these moves, adding the ones that aren't in the tree yet."""
         node = self.current
         if node is None:
             return
-        for child in node.variations:
-            if child.move == move:
-                self.go_to(child)
-                return
-        child = node.add_variation(move)
-        b = self.info[id(node)].board.copy(stack=False)
-        b.push(move)
-        self.info[id(child)] = NodeInfo(b, b.epd(), None)
-        cached = self.db.get_eval(b.epd())
-        if cached:
-            self.evals[b.epd()] = cached
-        self.partial.update(self.db.get_partials([b.epd()]))
-        self.current = child
-        self._refresh_all()
+        added = False
+        for move in moves:
+            child = next((c for c in node.variations if c.move == move), None)
+            if child is None:
+                child = node.add_variation(move)
+                b = self.info[id(node)].board.copy(stack=False)
+                b.push(move)
+                self.info[id(child)] = NodeInfo(b, b.epd(), None)
+                cached = self.db.get_eval(b.epd())
+                if cached:
+                    self.evals[b.epd()] = cached
+                self.partial.update(self.db.get_partials([b.epd()]))
+                added = True
+            node = child
+        if added:
+            self.current = node
+            self._refresh_all()
+        else:
+            self.go_to(node)
 
     def _delete_variation(self, node: chess.pgn.GameNode) -> None:
         if self._is_game_move(node):

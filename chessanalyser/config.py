@@ -23,7 +23,42 @@ BOARD_THEMES: dict[str, tuple[str, str]] = {
     "Green": ("#eeeed2", "#769656"),
     "Grey": ("#dcdcdc", "#a3a3a3"),
     "Purple": ("#e8e2f0", "#9b86b8"),
+    "Orange": ("#fce4b2", "#d08b18"),
+    "Red": ("#f5dbc3", "#bb5746"),
+    "Pink": ("#fbeff2", "#e8a3b8"),
+    "Sky": ("#f0f4f7", "#b3d3e6"),
+    "Tan": ("#edc9a2", "#d3a36a"),
+    "Night": ("#8b8f99", "#4b4f5a"),
 }
+# boards with a picture (data/boards): name -> (file, average light square, average dark square)
+BOARD_IMAGES: dict[str, tuple[str, str, str]] = {
+    "Wood": ("wood.jpg", "#d7a257", "#965120"),
+    "Dark wood": ("wood2.jpg", "#9d8355", "#7e6434"),
+    "Silver wood": ("wood3.jpg", "#beb5ac", "#8e6d46"),
+    "Walnut": ("wood4.jpg", "#c3a36f", "#7e5532"),
+    "Maple": ("maple.jpg", "#dfbd91", "#b87541"),
+    "Cherry maple": ("maple2.jpg", "#e0c59d", "#ac765c"),
+    "Green marble": ("marble.jpg", "#829883", "#647a63"),
+    "Blue marble": ("blue-marble.jpg", "#e4e0d7", "#959da9"),
+    "Slate": ("blue2.jpg", "#87a0b6", "#647d90"),
+    "Ice": ("blue3.jpg", "#cbd4dd", "#568ab6"),
+    "Canvas": ("canvas2.jpg", "#cccfe0", "#71809b"),
+    "Leather": ("leather.jpg", "#cecec6", "#bf8b12"),
+    "Metal": ("metal.jpg", "#c7c7c7", "#919191"),
+    "Stone": ("grey.jpg", "#a8a8a8", "#878787"),
+    "Olive": ("olive.jpg", "#aca593", "#837b68"),
+    "Green plastic": ("green-plastic.png", "#f1f6b2", "#59935d"),
+    "Pink pyramid": ("pink-pyramid.png", "#edeebf", "#f17575"),
+    "Purple diagonal": ("purple-diag.png", "#e2d8ed", "#977bb2"),
+    "Hand-drawn": ("horsey.jpg", "#f6e9d4", "#8f6648"),
+}
+
+# data/pieces; the first is the default
+PIECE_SETS = ("cburnett", "alpha", "california", "cardinal", "chessnut", "companion", "fresca", "gioco", "leipzig",
+              "maestro", "merida", "staunty", "tatiana")
+ANIMATIONS = {"off": 0, "fast": 100, "normal": 180, "slow": 350}  # ms for a piece to slide to its square
+SOUND_SETS = {"off": "Off", "wood": "Wood", "sfx": "Effects", "piano": "Piano", "nes": "8-bit",
+              "futuristic": "Futuristic", "lisp": "Lisp"}  # data/sounds
 
 APP_THEMES = ("system", "light", "dark")
 
@@ -62,6 +97,17 @@ class Settings:
     show_eval_bar: bool = True
     show_coords: bool = True
     auto_flip: bool = True
+    # right-click drawings: "chesscom" (orange arrows, filled squares) or "lichess" (green, circles)
+    draw_style: str = "chesscom"
+    # own colours for: no key, Shift, Ctrl, Alt, Shift+Alt ("" = the style's colour)
+    draw_colors: list[str] = field(default_factory=lambda: [""] * 5)
+    engine_arrow_color: str = "#003088"
+    show_last_move: bool = True
+    last_move_color: str = "#9bc700"
+    show_legal_moves: bool = True  # dots where the selected piece can go
+    piece_set: str = "cburnett"
+    animation: str = "normal"  # see ANIMATIONS
+    sounds: str = "wood"  # see SOUND_SETS
     board_theme: str = "Brown"
     app_theme: str = "system"
     # "chesscom": all badges (Brilliant … Blunder); "lichess": only inaccuracy/mistake/blunder

@@ -1,4 +1,4 @@
-Reference piece shapes for "Import from image" (only used to recognise pieces in screenshots).
+Piece sets for the board, also the reference shapes "Import from image" recognises pieces with.
 Downloaded from https://github.com/lichess-org/lila/tree/master/public/piece — licences per Lichess's COPYING.md:
 
 - cburnett: Colin M.L. Burnett, GPLv2+

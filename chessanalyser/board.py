@@ -3,21 +3,34 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import chess
-import chess.svg
-from PySide6.QtCore import QByteArray, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, \
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, \
     QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget
 
-ARROW_COLOR = QColor(0, 48, 136, 170)
-LAST_MOVE = QColor(155, 199, 0, 105)
+from .config import ANIMATIONS, BOARD_IMAGES, BOARD_THEMES, PIECE_SETS, Settings
+
+DATA = Path(__file__).parent / "data"
+LAST_MOVE_ALPHA = 105
 SELECTED = QColor(20, 85, 30, 120)
 DOT = QColor(20, 85, 30, 110)
 
-SLIDE_MS = 180  # how long a piece takes to slide to its new square
+# Right-click drawings. Colours by modifier keys, see _draw_slot: none, Shift, Ctrl, Alt, Shift/Ctrl+Alt
+DRAW_ARROWS = {
+    "chesscom": [QColor(255, 170, 0, 204), QColor(159, 207, 63, 204), QColor(248, 85, 63, 204),
+                 QColor(72, 193, 249, 204), QColor(72, 193, 249, 204)],
+    "lichess": [QColor(21, 120, 27, 170), QColor(136, 32, 32, 170), QColor(136, 32, 32, 170),
+                QColor(0, 48, 136, 170), QColor(230, 143, 0, 170)],
+}
+DRAW_SQUARES = {
+    "chesscom": [QColor(235, 97, 80, 204), QColor(172, 206, 89, 204), QColor(255, 170, 0, 204),
+                 QColor(82, 176, 220, 204), QColor(82, 176, 220, 204)],
+    "lichess": DRAW_ARROWS["lichess"],
+}
 
 _svg_cache: dict[str, QSvgRenderer] = {}
 
@@ -30,12 +43,11 @@ class _Slide:
     captured: chess.Piece | None = None  # stays on the target square until the piece arrives
 
 
-def piece_pixmap(piece: chess.Piece, size: int, dpr: float) -> QPixmap:
-    sym = piece.symbol()
-    renderer = _svg_cache.get(sym)
+def piece_pixmap(piece: chess.Piece, size: int, dpr: float, piece_set: str = PIECE_SETS[0]) -> QPixmap:
+    name = f"{piece_set}/{'w' if piece.color else 'b'}{piece.symbol().upper()}.svg"
+    renderer = _svg_cache.get(name)
     if renderer is None:
-        renderer = QSvgRenderer(QByteArray(chess.svg.piece(piece).encode()))
-        _svg_cache[sym] = renderer
+        renderer = _svg_cache[name] = QSvgRenderer(str(DATA / "pieces" / name))
     px = max(1, int(size * dpr))
     pm = QPixmap(px, px)
     pm.fill(Qt.GlobalColor.transparent)
@@ -49,6 +61,7 @@ def piece_pixmap(piece: chess.Piece, size: int, dpr: float) -> QPixmap:
 
 class BoardWidget(QWidget):
     move_made = Signal(object)  # chess.Move
+    move_shown = Signal(str)  # a move was played or stepped to: "move", "capture" or "check" (for the sounds)
     edited = Signal(object)  # chess.Board (edit mode: pieces placed, moved or removed)
 
     def __init__(self, parent=None):
@@ -64,21 +77,33 @@ class BoardWidget(QWidget):
         self.eval_label = ""
         self.light = QColor("#f0d9b5")
         self.dark = QColor("#b58863")
+        self.board_image = ""  # file in data/boards ("" = plain colours)
+        self.piece_set = PIECE_SETS[0]
+        self.arrow_color = QColor("#003088")  # engine arrows
+        self.last_move_color: QColor | None = QColor("#9bc700")  # None: not shown
+        self.show_legal_moves = True
         self.selected: chess.Square | None = None
         self._drag_from: chess.Square | None = None
         self._drag_pos: QPointF | None = None
-        self._pix: dict[tuple[str, int], QPixmap] = {}
+        self._pix: dict[tuple[str, str, int], QPixmap] = {}
+        self._board_pix: tuple[tuple, QPixmap] | None = None  # (file, size), scaled picture
         # pieces slide to their new squares when the position changes
         self.animate = True
         self._slides: dict[chess.Square, _Slide] = {}  # by target square
         self._dropped_on: chess.Square | None = None  # a piece dragged here by hand doesn't slide again
         self._slide_anim = QVariantAnimation(self)
-        self._slide_anim.setDuration(SLIDE_MS)
+        self._slide_anim.setDuration(ANIMATIONS["normal"])
         self._slide_anim.setStartValue(0.0)
         self._slide_anim.setEndValue(1.0)
         self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide_anim.valueChanged.connect(lambda _value: self.update())
         self._slide_anim.finished.connect(self._slides_done)
+        # right-click drawings, remembered per position (FEN): (from, to) -> colour slot; from == to: a square
+        self.draw_style = "chesscom"  # or "lichess"
+        self.draw_colors = [""] * 5  # own colours per slot ("" = the style's)
+        self._drawings: dict[str, dict[tuple[chess.Square, chess.Square], int]] = {}
+        self._drawing: tuple[chess.Square, chess.Square | None, int] | None = None  # being drawn: from, to, slot
+        self._wiped: dict[tuple[chess.Square, chess.Square], int] | None = None  # see _wipe_drawings
         # edit mode (analysis board): place pieces freely
         self.edit_mode = False
         self.edit_piece: chess.Piece | None = None  # piece chosen in the palette (None = only move pieces)
@@ -93,6 +118,7 @@ class BoardWidget(QWidget):
             slides = self._find_slides(self.board, board, self.last_move, last_move)
         else:
             slides = {}
+        sound = self._move_sound(self.board, board, last_move)
         self._slide_anim.stop()
         self._slides = slides
         if slides:
@@ -101,7 +127,20 @@ class BoardWidget(QWidget):
         self.last_move = last_move
         self.selected = None
         self._drag_from = None
+        self._drawing = self._wiped = None
         self.update()
+        if sound:
+            self.move_shown.emit(sound)
+
+    def _move_sound(self, old: chess.Board, new: chess.Board, move: chess.Move | None) -> str | None:
+        """Which sound the step from old to new makes: only for one move forward, not for jumps or going back."""
+        if self.edit_mode or not self.isVisible() or not move or move not in old.legal_moves:
+            return None
+        after = old.copy(stack=False)
+        after.push(move)
+        if after.epd() != new.epd():
+            return None
+        return "check" if new.is_check() else "capture" if old.is_capture(move) else "move"
 
     def _find_slides(self, old: chess.Board, new: chess.Board, old_move: chess.Move | None,
                      new_move: chess.Move | None) -> dict[chess.Square, _Slide]:
@@ -146,8 +185,31 @@ class BoardWidget(QWidget):
         self._slides = {}
         self.update()
 
-    def set_colors(self, light: str, dark: str) -> None:
+    def apply_settings(self, s: Settings) -> None:
+        if s.board_theme in BOARD_IMAGES:
+            self.board_image, light, dark = BOARD_IMAGES[s.board_theme]
+        else:
+            self.board_image = ""
+            light, dark = BOARD_THEMES.get(s.board_theme, BOARD_THEMES["Brown"])
         self.light, self.dark = QColor(light), QColor(dark)
+        self.piece_set = s.piece_set if s.piece_set in PIECE_SETS else PIECE_SETS[0]
+        self.show_coords = s.show_coords
+        self.show_eval_bar = s.show_eval_bar
+        self.show_legal_moves = s.show_legal_moves
+        self.arrow_color = QColor(s.engine_arrow_color)
+        self.last_move_color = QColor(s.last_move_color) if s.show_last_move else None
+        self.draw_style = s.draw_style if s.draw_style in DRAW_ARROWS else "chesscom"
+        self.draw_colors = (list(s.draw_colors) + [""] * 5)[:5]
+        ms = ANIMATIONS.get(s.animation, ANIMATIONS["normal"])
+        self.animate = ms > 0
+        if ms:
+            self._slide_anim.setDuration(ms)
+        self.update()
+
+    def copy_look(self, other: "BoardWidget") -> None:
+        """Same board, pieces and last-move colour as another board (for the small hover board)."""
+        self.light, self.dark, self.board_image = other.light, other.dark, other.board_image
+        self.piece_set, self.last_move_color = other.piece_set, other.last_move_color
         self.update()
 
     def set_flipped(self, flipped: bool) -> None:
@@ -156,6 +218,17 @@ class BoardWidget(QWidget):
 
     def set_arrows(self, arrows: list[tuple[chess.Square, chess.Square, float]]) -> None:
         self.arrows = arrows
+        self.update()
+
+    def set_drawings(self, shapes: dict[tuple[chess.Square, chess.Square], int]) -> None:
+        """Drawings of the current position: (from, to) -> colour slot."""
+        self._drawings[self.board.fen()] = shapes
+        self.update()
+
+    def clear_drawings(self) -> None:
+        """Forget the drawings of all positions (another game was opened)."""
+        self._drawings.clear()
+        self._drawing = self._wiped = None
         self.update()
 
     def set_eval(self, win: float | None, label: str) -> None:
@@ -194,27 +267,56 @@ class BoardWidget(QWidget):
         return chess.square(f, r)
 
     def _pixmap(self, piece: chess.Piece, size: int) -> QPixmap:
-        key = (piece.symbol(), size)
+        key = (self.piece_set, piece.symbol(), size)
         pm = self._pix.get(key)
         if pm is None:
-            pm = piece_pixmap(piece, size, self.devicePixelRatioF())
+            pm = piece_pixmap(piece, size, self.devicePixelRatioF(), self.piece_set)
             self._pix[key] = pm
         return pm
+
+    def _board_pixmap(self, sq: int) -> QPixmap | None:
+        """The board picture scaled to the board (None: plain colours, or the file can't be read)."""
+        if not self.board_image:
+            return None
+        dpr = self.devicePixelRatioF()
+        key = (self.board_image, sq, dpr)
+        if self._board_pix is None or self._board_pix[0] != key:
+            pm = QPixmap(str(DATA / "boards" / self.board_image))
+            if not pm.isNull():
+                px = round(8 * sq * dpr)
+                pm = pm.scaled(px, px, Qt.AspectRatioMode.IgnoreAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
+                pm.setDevicePixelRatio(dpr)
+            self._board_pix = (key, pm)
+        return None if self._board_pix[1].isNull() else self._board_pix[1]
 
     # --- painting --------------------------------------------------------------------
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        sq, _, _ = self._geom()
+        sq, x0, y0 = self._geom()
+        picture = self._board_pixmap(sq)
+        if picture is not None:  # looks the same from both sides: light squares stay light
+            p.drawPixmap(QPointF(x0, y0), picture)
+        last_move = None
+        if self.last_move and self.last_move_color is not None:
+            last_move = QColor(self.last_move_color)
+            last_move.setAlpha(LAST_MOVE_ALPHA)
+        drawings = self._visible_drawings()
+        filled = {a: self._draw_color(a, b, slot) for (a, b), slot in drawings.items() if a == b} \
+            if self.draw_style == "chesscom" else {}
 
         for square in chess.SQUARES:
             rect = self._square_rect(square)
             light = (chess.square_file(square) + chess.square_rank(square)) % 2 == 1
-            p.fillRect(rect, self.light if light else self.dark)
-            if self.last_move and square in (self.last_move.from_square, self.last_move.to_square):
-                p.fillRect(rect, LAST_MOVE)
+            if picture is None:
+                p.fillRect(rect, self.light if light else self.dark)
+            if last_move and square in (self.last_move.from_square, self.last_move.to_square):
+                p.fillRect(rect, last_move)
             if square == self.selected:
                 p.fillRect(rect, SELECTED)
+            if square in filled:
+                p.fillRect(rect, filled[square])
 
         if self.show_eval_bar:
             self._paint_eval_bar(p)
@@ -242,7 +344,7 @@ class BoardWidget(QWidget):
             if square != self._drag_from or self._drag_pos is None:
                 p.drawPixmap(self._rect_at(*self._slide_pos(square)).topLeft(), self._pixmap(slide.piece, sq))
 
-        if self.selected is not None and not self.edit_mode:
+        if self.selected is not None and self.show_legal_moves and not self.edit_mode:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(DOT)
             for move in self.board.legal_moves:
@@ -259,7 +361,14 @@ class BoardWidget(QWidget):
                     p.drawEllipse(rect.center(), sq * 0.15, sq * 0.15)
 
         for frm, to, width in reversed(self.arrows):
-            self._paint_arrow(p, frm, to, width, sq)
+            color = QColor(self.arrow_color)
+            color.setAlpha(int(90 + 90 * max(0.0, min(1.0, width))))
+            self._paint_arrow(p, frm, to, width, sq, color)
+        for (frm, to), slot in drawings.items():
+            if frm != to:
+                self._paint_arrow(p, frm, to, 0.9, sq, self._draw_color(frm, to, slot))
+            elif self.draw_style == "lichess":
+                self._paint_circle(p, frm, sq, self._draw_color(frm, to, slot))
 
         if self.marker and self.marker[0] not in self._slides:  # the badge appears when the piece arrives
             self._paint_marker(p, sq)
@@ -318,7 +427,8 @@ class BoardWidget(QWidget):
             p.drawText(rect.adjusted(0, 0, -pad, -pad * 0.3),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, chess.FILE_NAMES[i])
 
-    def _paint_arrow(self, p: QPainter, frm: chess.Square, to: chess.Square, width: float, sq: int) -> None:
+    def _paint_arrow(self, p: QPainter, frm: chess.Square, to: chess.Square, width: float, sq: int,
+                     color: QColor) -> None:
         a = self._square_rect(frm).center()
         b = self._square_rect(to).center()
         dx, dy = b.x() - a.x(), b.y() - a.y()
@@ -341,11 +451,15 @@ class BoardWidget(QWidget):
             QPointF(base.x() - nx * shaft / 2, base.y() - ny * shaft / 2),
             QPointF(start.x() - nx * shaft / 2, start.y() - ny * shaft / 2),
         ])
-        color = QColor(ARROW_COLOR)
-        color.setAlpha(int(90 + 90 * max(0.0, min(1.0, width))))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color)
         p.drawPolygon(poly)
+
+    def _paint_circle(self, p: QPainter, square: chess.Square, sq: int, color: QColor) -> None:
+        pen = sq * 0.07
+        p.setPen(QPen(color, pen))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(self._square_rect(square).center(), (sq - pen) / 2, (sq - pen) / 2)
 
     def _paint_marker(self, p: QPainter, sq: int) -> None:
         from .badges import paint_badge
@@ -361,11 +475,15 @@ class BoardWidget(QWidget):
             self._edit_press(event.button(), pos)
             return
         if event.button() == Qt.MouseButton.RightButton:
-            self.selected = None
-            self.update()
+            self._draw_press(pos, event.modifiers())
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self._drawing is not None:  # left click while drawing: cancel it
+            self._drawing = None
+            self.update()
+            return
+        self._wipe_drawings()
         square = self._square_at(pos)
         if square is None:
             self.selected = None
@@ -383,11 +501,21 @@ class BoardWidget(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event) -> None:
+        if self._drawing is not None:
+            frm, to, slot = self._drawing
+            target = self._square_at(event.position())
+            if target != to:
+                self._drawing = (frm, target, slot)
+                self.update()
+            return
         if self._drag_from is not None:
             self._drag_pos = event.position()
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton and self._drawing is not None:
+            self._draw_release(self._square_at(event.position()))
+            return
         if self._drag_from is None:
             return
         src = self._drag_from
@@ -403,6 +531,61 @@ class BoardWidget(QWidget):
             finally:
                 self._dropped_on = None
         self.update()
+
+    # --- right-click drawings ----------------------------------------------------------
+    @staticmethod
+    def _draw_slot(modifiers: Qt.KeyboardModifier) -> int:
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            return 4 if shift or ctrl else 3
+        return 1 if shift else 2 if ctrl else 0
+
+    def _draw_color(self, frm: chess.Square, to: chess.Square, slot: int) -> QColor:
+        default = (DRAW_SQUARES if frm == to else DRAW_ARROWS)[self.draw_style][slot]
+        if not self.draw_colors[slot]:
+            return default
+        color = QColor(self.draw_colors[slot])
+        color.setAlpha(default.alpha())
+        return color
+
+    def _draw_press(self, pos: QPointF, modifiers: Qt.KeyboardModifier) -> None:
+        dragging = self._drag_from is not None
+        self.selected = self._drag_from = self._drag_pos = self._wiped = None
+        square = self._square_at(pos)
+        if square is not None and not dragging:  # a right click while dragging a piece only puts it back
+            self._drawing = (square, square, self._draw_slot(modifiers))
+        self.update()
+
+    def _draw_release(self, to: chess.Square | None) -> None:
+        frm, _, slot = self._drawing
+        self._drawing = None
+        self.update()
+        if to is None:  # released off the board
+            return
+        shapes = self._drawings.setdefault(self.board.fen(), {})
+        old = shapes.pop((frm, to), None)
+        if old is None or self._draw_color(frm, to, old) != self._draw_color(frm, to, slot):  # the same one again removes it
+            shapes[frm, to] = slot
+
+    def _visible_drawings(self) -> dict[tuple[chess.Square, chess.Square], int]:
+        if self.edit_mode or not (self._drawings or self._drawing):
+            return {}
+        shapes = dict(self._drawings.get(self.board.fen(), {}))
+        if self._drawing is not None:
+            frm, to, slot = self._drawing
+            if to is not None:
+                shapes[frm, to] = slot
+        return shapes
+
+    def _wipe_drawings(self) -> None:
+        """A left click clears this position's drawings. If it turns out to be part of playing a move,
+        _try_move puts them back, so they're still there when you return to this position."""
+        shapes = self._drawings.pop(self.board.fen(), None)
+        if shapes:
+            self._wiped = shapes
+        elif self.selected is None:  # not the second click of a move
+            self._wiped = None
 
     # --- edit mode -------------------------------------------------------------------
     @staticmethod
@@ -460,6 +643,9 @@ class BoardWidget(QWidget):
         if move not in self.board.legal_moves:
             return False
         self.selected = None
+        if self._wiped:
+            self._drawings[self.board.fen()] = self._wiped
+            self._wiped = None
         self.move_made.emit(move)
         return True
 
@@ -470,7 +656,7 @@ class BoardWidget(QWidget):
         actions = {}
         for pt in (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT):
             piece = chess.Piece(pt, self.board.turn)
-            act = menu.addAction(QIcon(piece_pixmap(piece, size, self.devicePixelRatioF())),
+            act = menu.addAction(QIcon(piece_pixmap(piece, size, self.devicePixelRatioF(), self.piece_set)),
                                  chess.piece_name(pt).capitalize())
             actions[act] = pt
         menu.setStyleSheet(f"QMenu {{ icon-size: {size}px; }}")
@@ -500,8 +686,8 @@ class BoardPopup(QWidget):
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
 
     def show_position(self, board: chess.Board, last_move: chess.Move | None, flipped: bool,
-                      light: QColor, dark: QColor, global_pos) -> None:
-        self.board.light, self.board.dark = light, dark
+                      look: BoardWidget, global_pos) -> None:
+        self.board.copy_look(look)
         self.board.flipped = flipped
         self.board.set_position(board, last_move)
         screen = self.screen().availableGeometry() if self.screen() else None
@@ -551,7 +737,8 @@ class CapturedPieces(QWidget):
         super().__init__(parent)
         self.pieces: list[chess.Piece] = []
         self.lead = 0
-        self._pix: dict[str, QPixmap] = {}
+        self.piece_set = PIECE_SETS[0]
+        self._pix: dict[tuple[str, str], QPixmap] = {}
         self.setFixedHeight(self.ICON + 2)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -570,9 +757,10 @@ class CapturedPieces(QWidget):
         for piece in self.pieces:
             if prev is not None:
                 x += size * (0.45 if piece.piece_type == prev else 0.85)  # same type overlaps
-            pm = self._pix.get(piece.symbol())
+            key = (self.piece_set, piece.symbol())
+            pm = self._pix.get(key)
             if pm is None:
-                pm = self._pix[piece.symbol()] = piece_pixmap(piece, size, self.devicePixelRatioF())
+                pm = self._pix[key] = piece_pixmap(piece, size, self.devicePixelRatioF(), self.piece_set)
             p.drawPixmap(QPointF(x, 1), pm)
             prev = piece.piece_type
         if self.lead > 0:
@@ -643,6 +831,13 @@ class BoardArea(QWidget):
         lead = material(board, chess.WHITE) - material(board, chess.BLACK)
         white_bar.set_captured(chess.BLACK, captured_pieces(board, chess.BLACK), lead)
         black_bar.set_captured(chess.WHITE, captured_pieces(board, chess.WHITE), -lead)
+
+    def apply_settings(self, settings: Settings) -> None:
+        self.board.apply_settings(settings)
+        for bar in (self.top_bar, self.bottom_bar):
+            bar.captured.piece_set = self.board.piece_set
+            bar.captured.update()
+        self.relayout()
 
     def relayout(self) -> None:
         w, h = self.width(), self.height()

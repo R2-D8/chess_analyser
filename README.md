@@ -83,7 +83,14 @@ Right-click a variation move to delete it.
   highlight. Opens in edit mode to check; your fixes are remembered (`learned_pieces.json` in the data dir).
 - Pieces slide to their new squares when you step through a game, jump to a move or click a move on the board.
 - Board with top-N engine arrows (thicker = better), eval bar, eval graph and time-per-move graph (click to jump).
-- Hover a move in the engine lines to see a small board of the position at that point.
+- Right-drag to draw an arrow, right-click to highlight a square (Shift, Ctrl or Alt for other colours; the same
+  again removes it). Left-click the board to clear them. Each position keeps its drawings until you leave the game.
+  Chess.com look (default) or Lichess look in the settings. Also on the analysis board, except while editing a position.
+- Looks (settings, with a live preview): plain, wood, marble, … boards, 13 piece sets, colours for the engine arrows,
+  right-click drawings and last move, animation speed, legal move dots.
+- Move sounds (six sets or off): move, capture and check, when you play a move or step one move forward.
+- Hover a move in the engine lines to see a small board of the position at that point; click it to go there
+  (the moves up to it are added as a variation).
 - Move list in columns with the time spent per move (bars, like chess.com).
 - Captured pieces right above and below the board (under the player names in games), with the material lead (+N) for the side ahead, like chess.com. Also on the analysis board.
 - Play your own moves to explore variations; they're kept while the game is open and forgotten when you go back
@@ -92,7 +99,8 @@ Right-click a variation move to delete it.
   the result is remembered as long as the variation is. This also works while
   "Analyse game" runs: the analysis continues in the background (each uses its own Stockfish).
 - Settings (File → Settings, Ctrl+,): accounts, Stockfish path/threads/hash, analysis depth or time,
-  live depth, arrows, eval bar, coordinates, board/app theme, classification thresholds.
+  live depth, board, pieces, animation, sounds, arrows and colours, eval bar, coordinates, app theme,
+  classification thresholds.
 
 ## Where data is stored
 
@@ -103,4 +111,5 @@ On Windows `~` is your user folder (`C:\Users\<name>`). `start.bat` also keeps t
 `.local\share\chess-analyser\venv`.
 
 The piece sets in `chessanalyser/data/pieces` come from Lichess; authors are listed in
-[SOURCES.md](chessanalyser/data/pieces/SOURCES.md).
+[SOURCES.md](chessanalyser/data/pieces/SOURCES.md). So do the board pictures
+([SOURCES.md](chessanalyser/data/boards/SOURCES.md)) and most sounds ([SOURCES.md](chessanalyser/data/sounds/SOURCES.md)).

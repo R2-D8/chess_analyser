@@ -92,7 +92,8 @@ class GameListPanel(QWidget):
         board_btn.clicked.connect(self.board_requested)
         top = QHBoxLayout()
         top.addWidget(self.account_box)
-        top.addWidget(self.title, 1)
+        top.addWidget(self.title)
+        top.addStretch(1)  # not on the title: it's hidden when there are accounts, and the buttons would stretch
         top.addWidget(board_btn)
         top.addWidget(self.queue_toggle)
         top.addWidget(refresh)

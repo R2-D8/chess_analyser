@@ -4,14 +4,19 @@ from __future__ import annotations
 import os
 import shutil
 
+import chess
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout,
     QWidget,
 )
 
-from .config import APP_THEMES, BOARD_THEMES, MULTIPV, Settings
+from .board import DRAW_ARROWS, BoardWidget
+from .config import ANIMATIONS, APP_THEMES, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, SOUND_SETS, Settings
 from .engine import start_engine
+from .sounds import Sounds
 
 
 def _note(text: str) -> QLabel:
@@ -21,11 +26,49 @@ def _note(text: str) -> QLabel:
     return label
 
 
+class ColorButton(QPushButton):
+    """Shows a colour; click to choose another. value is "" while the default is used."""
+    changed = Signal()
+
+    def __init__(self, value: str, default: str):
+        super().__init__()
+        self.value = "" if value == default else value
+        self.default = default
+        self.clicked.connect(self._choose)
+        self._show()
+
+    def color(self) -> str:
+        return self.value or self.default
+
+    def set_default(self, default: str) -> None:
+        self.default = default
+        self._show()
+
+    def reset(self) -> None:
+        self.value = ""
+        self._show()
+        self.changed.emit()
+
+    def _choose(self) -> None:
+        color = QColorDialog.getColor(QColor(self.color()), self, "Choose a colour")
+        if color.isValid():
+            self.value = color.name()
+            self._show()
+            self.changed.emit()
+
+    def _show(self) -> None:
+        pm = QPixmap(32, 16)
+        pm.fill(QColor(self.color()))
+        self.setIcon(QIcon(pm))
+        self.setIconSize(pm.size())
+        self.setText(self.value or "Default")
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(760)
         s = settings
         tabs = QTabWidget()
 
@@ -142,32 +185,75 @@ class SettingsDialog(QDialog):
         tabs.addTab(page, "Engine")
 
         # --- Board ------------------------------------------------------------------------
-        page = QWidget()
-        form = QFormLayout(page)
-        self.arrows = QSpinBox()
-        self.arrows.setRange(0, MULTIPV)
-        self.arrows.setValue(s.arrows)
-        self.arrows.setSpecialValueText("off")
-        form.addRow("Engine arrows (top moves)", self.arrows)
+        self._previews: list[BoardWidget] = []
+        self.sounds = Sounds(self)  # to hear a sound set when choosing it
+        page, form = self._page_with_preview()
+        self.board_theme = QComboBox()
+        self.board_theme.addItems([*BOARD_THEMES, *BOARD_IMAGES])
+        self.board_theme.insertSeparator(len(BOARD_THEMES))
+        self.board_theme.setCurrentText(s.board_theme)
+        form.addRow("Board", self.board_theme)
+        self.piece_set = self._combo({p: p.capitalize() for p in PIECE_SETS}, s.piece_set)
+        form.addRow("Pieces", self.piece_set)
+        self.animation = self._combo({a: a.capitalize() for a in ANIMATIONS}, s.animation)
+        form.addRow("Piece animation", self.animation)
+        self.sound_set = self._combo(SOUND_SETS, s.sounds)
+        self.sound_set.activated.connect(self._test_sound)
+        form.addRow("Move sounds", self.sound_set)
+        self.app_theme = self._combo({t: t.capitalize() for t in APP_THEMES}, s.app_theme)
+        form.addRow("App theme", self.app_theme)
         self.eval_bar = QCheckBox("Show evaluation bar")
         self.eval_bar.setChecked(s.show_eval_bar)
         form.addRow(self.eval_bar)
         self.coords = QCheckBox("Show coordinates")
         self.coords.setChecked(s.show_coords)
         form.addRow(self.coords)
+        self.legal_moves = QCheckBox("Show where the selected piece can go")
+        self.legal_moves.setChecked(s.show_legal_moves)
+        form.addRow(self.legal_moves)
         self.auto_flip = QCheckBox("Put my colour at the bottom when opening a game")
         self.auto_flip.setChecked(s.auto_flip)
         form.addRow(self.auto_flip)
-        self.board_theme = QComboBox()
-        self.board_theme.addItems(list(BOARD_THEMES))
-        self.board_theme.setCurrentText(s.board_theme)
-        form.addRow("Board colours", self.board_theme)
-        self.app_theme = QComboBox()
-        for t in APP_THEMES:
-            self.app_theme.addItem(t.capitalize(), t)
-        self.app_theme.setCurrentIndex(APP_THEMES.index(s.app_theme) if s.app_theme in APP_THEMES else 0)
-        form.addRow("App theme", self.app_theme)
         tabs.addTab(page, "Board")
+
+        # --- Arrows and highlights ------------------------------------------------------------
+        page, form = self._page_with_preview(
+            "Right-drag on the board draws an arrow, right-click highlights a square. "
+            "Left-click the board to clear them. A colour you choose here is used for both.")
+        self.arrows = QSpinBox()
+        self.arrows.setRange(0, MULTIPV)
+        self.arrows.setValue(s.arrows)
+        self.arrows.setSpecialValueText("off")
+        form.addRow("Engine arrows (top moves)", self.arrows)
+        self.arrow_color = ColorButton(s.engine_arrow_color, Settings.engine_arrow_color)
+        form.addRow("Engine arrow colour", self.arrow_color)
+        self.last_move = QCheckBox("Highlight the last move")
+        self.last_move.setChecked(s.show_last_move)
+        form.addRow(self.last_move)
+        self.last_move_color = ColorButton(s.last_move_color, Settings.last_move_color)
+        self.last_move_color.setEnabled(s.show_last_move)
+        self.last_move.toggled.connect(self.last_move_color.setEnabled)
+        form.addRow("Last move colour", self.last_move_color)
+        self.draw_style = self._combo({"chesscom": "Chess.com style: filled squares",
+                                       "lichess": "Lichess style: circles"}, s.draw_style)
+        form.addRow("Right-click drawings", self.draw_style)
+        self.draw_colors = [ColorButton(c, "") for c in (list(s.draw_colors) + [""] * 5)[:5]]
+        for label, button in zip(("Right-click", "Shift", "Ctrl", "Alt", "Shift+Alt"), self.draw_colors):
+            form.addRow(f"{label} colour", button)
+        self.draw_style.currentIndexChanged.connect(self._draw_style_changed)
+        self._draw_style_changed()
+        reset = QPushButton("Reset colours")
+        reset.clicked.connect(self._reset_colors)
+        form.addRow(reset)
+        tabs.addTab(page, "Arrows")
+
+        for combo in (self.board_theme, self.piece_set, self.draw_style):
+            combo.currentIndexChanged.connect(self._update_previews)
+        for box in (self.eval_bar, self.coords, self.last_move):
+            box.toggled.connect(self._update_previews)
+        self.arrows.valueChanged.connect(self._update_previews)
+        for button in (self.arrow_color, self.last_move_color, *self.draw_colors):
+            button.changed.connect(self._update_previews)
 
         # --- Classification -------------------------------------------------------------------
         page = QWidget()
@@ -201,6 +287,65 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
         layout.addWidget(buttons)
+        self._update_previews()
+
+    # --- board look -----------------------------------------------------------------
+    @staticmethod
+    def _combo(items: dict[str, str], current: str) -> QComboBox:
+        """Drop-down of value -> text."""
+        combo = QComboBox()
+        for value, text in items.items():
+            combo.addItem(text, value)
+        combo.setCurrentIndex(max(0, combo.findData(current)))
+        return combo
+
+    def _page_with_preview(self, note: str = "") -> tuple[QWidget, QFormLayout]:
+        """Tab page: form on the left, a small board showing the chosen look on the right."""
+        page = QWidget()
+        form = QFormLayout()
+        board = chess.Board()
+        for san in ("e4", "e5", "Nf3"):
+            move = board.push_san(san)
+        preview = BoardWidget()
+        preview.set_position(board, move)
+        preview.set_eval(54, "0.4")
+        preview.setFixedSize(346, 320)
+        preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._previews.append(preview)
+        row = QHBoxLayout(page)
+        row.setSpacing(16)
+        row.addLayout(form, 1)
+        side = QVBoxLayout()
+        side.addWidget(preview)
+        if note:
+            label = _note(note)
+            label.setFixedWidth(preview.width())
+            side.addWidget(label)
+        side.addStretch(1)
+        row.addLayout(side)
+        return page, form
+
+    def _update_previews(self) -> None:
+        s = self.result_settings()
+        engine = [(chess.B8, chess.C6, 1.0), (chess.G8, chess.F6, 0.6), (chess.D7, chess.D6, 0.3)]
+        for preview in self._previews:
+            preview.apply_settings(s)
+            preview.set_arrows(engine[:s.arrows])
+        # on the Arrows tab also one drawing per colour: an arrow and a square, then arrows
+        self._previews[1].set_drawings({(chess.F1, chess.B5): 0, (chess.G5, chess.G5): 0, (chess.D2, chess.D4): 1,
+                                        (chess.C2, chess.C3): 2, (chess.H2, chess.H4): 3, (chess.A2, chess.A4): 4})
+
+    def _draw_style_changed(self) -> None:
+        for button, color in zip(self.draw_colors, DRAW_ARROWS[self.draw_style.currentData()]):
+            button.set_default(color.name())
+
+    def _reset_colors(self) -> None:
+        for button in (self.arrow_color, self.last_move_color, *self.draw_colors):
+            button.reset()
+
+    def _test_sound(self) -> None:
+        self.sounds.sound_set = self.sound_set.currentData()
+        self.sounds.play("move")
 
     @staticmethod
     def _pct_spin(value: float) -> QDoubleSpinBox:
@@ -297,6 +442,15 @@ class SettingsDialog(QDialog):
             show_eval_bar=self.eval_bar.isChecked(),
             show_coords=self.coords.isChecked(),
             auto_flip=self.auto_flip.isChecked(),
+            draw_style=self.draw_style.currentData(),
+            draw_colors=[b.value for b in self.draw_colors],
+            engine_arrow_color=self.arrow_color.color(),
+            show_last_move=self.last_move.isChecked(),
+            last_move_color=self.last_move_color.color(),
+            show_legal_moves=self.legal_moves.isChecked(),
+            piece_set=self.piece_set.currentData(),
+            animation=self.animation.currentData(),
+            sounds=self.sound_set.currentData(),
             board_theme=self.board_theme.currentText(),
             app_theme=self.app_theme.currentData(),
             classification_style=self.style.currentData(),
