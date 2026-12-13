@@ -19,6 +19,7 @@ from .config import APP_ID
 from .graphs import paint_eval
 from .preview import stored_summary
 
+UNRATED_COLOR = QColor("#8a63b8")
 RESULT_COLOR = {"win": "#4caf50", "loss": "#e05555", "draw": "#9e9e9e"}
 
 
@@ -87,12 +88,26 @@ class GameListPanel(QWidget):
         self.queue_toggle = QToolButton()
         self.queue_toggle.setCheckable(True)
         self.queue_toggle.toggled.connect(self._toggle_queue_panel)
+        settings = QSettings(APP_ID, "window")
+        self.filters: dict[bool, QToolButton] = {}  # rated? -> its button
+        for rated, name in ((True, "Rated"), (False, "Unrated")):
+            b = self.filters[rated] = QToolButton()
+            b.setText(name)
+            b.setCheckable(True)
+            b.setToolTip(f"Show {name.lower()} games")
+            b.setChecked(settings.value(f"show_{name.lower()}", "true") == "true")
+        if not any(b.isChecked() for b in self.filters.values()):
+            self.filters[True].setChecked(True)
+        for rated, b in self.filters.items():
+            b.toggled.connect(lambda on, rated=rated: self._filter_changed(rated, on))
         board_btn = QPushButton("Analysis board")
         board_btn.setToolTip("Free analysis: from the start position or a position you set up (Ctrl+B)")
         board_btn.clicked.connect(self.board_requested)
         top = QHBoxLayout()
         top.addWidget(self.account_box)
         top.addWidget(self.title)
+        for b in self.filters.values():
+            top.addWidget(b)
         top.addStretch(1)  # not on the title: it's hidden when there are accounts, and the buttons would stretch
         top.addWidget(board_btn)
         top.addWidget(self.queue_toggle)
@@ -258,7 +273,8 @@ class GameListPanel(QWidget):
     def _update_status(self) -> None:
         n = len(self.games)
         months = ", ".join(sorted(self.loaded, reverse=True)) or "none"
-        text = f"{n} games (months: {months})"
+        shown = self.tree.count()
+        text = f"{n} games (months: {months})" if shown == n else f"{shown} of {n} games shown (months: {months})"
         if self.offline:
             text += " — offline, showing cached games"
         if not n and not self.loaded:
@@ -293,7 +309,8 @@ class GameListPanel(QWidget):
                             and "pgn" in g), key=lambda g: g.get("end_time", 0))
             for g in fresh:  # oldest first, each inserted at the top -> newest ends up first
                 self.games[g["url"]] = g
-                self.tree.insertItem(0, self._make_item(g))
+                if self._shown(g):
+                    self.tree.insertItem(0, self._make_item(g))
             self._update_status()
             self._check_new()
 
@@ -337,10 +354,11 @@ class GameListPanel(QWidget):
             self.batch.add([g])
 
     def unanalysed(self, month: str | None = None) -> list[dict]:
-        """Loaded games without a finished analysis (optionally of one month 'YYYY/MM'), newest first."""
+        """Games in the list (so not the filtered out ones) without a finished analysis, newest first;
+        optionally of one month 'YYYY/MM'."""
         out = []
         for g in self.games.values():
-            if self.is_done(g["url"]) or self.batch.contains(g["url"]):
+            if not self._shown(g) or self.is_done(g["url"]) or self.batch.contains(g["url"]):
                 continue
             if month and _month_of(g) != month:
                 continue
@@ -365,7 +383,25 @@ class GameListPanel(QWidget):
             if g.get("rules") != "chess" or "pgn" not in g:
                 continue  # variants (Chess960, etc.) are skipped
             self.games[g["url"]] = g
-            self.tree.addItem(self._make_item(g))
+            if self._shown(g):
+                self.tree.addItem(self._make_item(g))
+
+    def _shown(self, g: dict) -> bool:
+        return self.filters[bool(g.get("rated", True))].isChecked()
+
+    def _filter_changed(self, rated: bool, on: bool) -> None:
+        if not on and not self.filters[not rated].isChecked():
+            self.filters[not rated].setChecked(True)  # never hide everything: switch to the other kind
+            return
+        settings = QSettings(APP_ID, "window")
+        settings.setValue("show_rated", "true" if self.filters[True].isChecked() else "false")
+        settings.setValue("show_unrated", "true" if self.filters[False].isChecked() else "false")
+        self.tree.clear()
+        for g in sorted(self.games.values(), key=lambda g: g.get("end_time", 0), reverse=True):
+            if self._shown(g):
+                self.tree.addItem(self._make_item(g))
+        if self.loaded and not self._tasks:  # otherwise it says what is loading
+            self._update_status()
 
     def _make_item(self, g: dict) -> QListWidgetItem:
         item = QListWidgetItem()
@@ -459,7 +495,7 @@ class GameListView(QListWidget):
         n_all = len(panel.unanalysed())
         add_month = menu.addAction(f"Add all unanalysed games of {month} ({n_month})")
         add_month.setEnabled(n_month > 0)
-        add_all = menu.addAction(f"Add all unanalysed loaded games ({n_all})")
+        add_all = menu.addAction(f"Add all unanalysed games in the list ({n_all})")
         add_all.setEnabled(n_all > 0)
         chosen = menu.exec(event.globalPos())
         if chosen is None:
@@ -565,6 +601,14 @@ class GameRowDelegate(QStyledItemDelegate):
         when = datetime.fromtimestamp(g.get("end_time", 0))
         text_at(x, 125, top, bold, text, when.strftime("%d %b %Y"))
         text_at(x, 125, bottom, small, dim, f"{when.strftime('%H:%M')} · {chesscom.time_label(g)}")
+        if not g.get("rated", True):
+            p.setFont(small)
+            tag = QRectF(x, third.top() + 1, QFontMetricsF(small).horizontalAdvance("Unrated") + 14, 18)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(UNRATED_COLOR)
+            p.drawRoundedRect(tag, 9, 9)
+            p.setPen(QColor("white"))
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, "Unrated")
         x += 135
 
         acc_w, res_w = 150.0, 70.0
@@ -577,7 +621,8 @@ class GameRowDelegate(QStyledItemDelegate):
         p.drawEllipse(QRectF(x, top.center().y() - 6, 12, 12))
         text_at(x + 18, opp_w - 18, top, bold, text, f"vs {opp['username']} ({opp.get('rating', '?')})")
         text_at(x, opp_w, bottom, small, dim, chesscom.opening_name(g) or "—")
-        text_at(x, graph.left() - 10 - x, third, small, text, chesscom.ending(g))
+        moves = chesscom.move_count(g)
+        text_at(x, graph.left() - 10 - x, third, small, text, f"{chesscom.ending(g)} · {moves} move{'' if moves == 1 else 's'}")
         x += opp_w + 10
 
         text_at(x, res_w, top, bold, QColor(RESULT_COLOR[outcome]), outcome.capitalize())
@@ -638,7 +683,7 @@ class QueuePanel(QWidget):
         self.pause_btn = QPushButton()
         self.pause_btn.clicked.connect(self._pause_clicked)
         add_all = QPushButton("Add all unanalysed")
-        add_all.setToolTip("Queue every loaded game that isn't analysed yet (newest first)")
+        add_all.setToolTip("Queue every game in the list that isn't analysed yet (newest first)")
         add_all.clicked.connect(lambda: batch.add(panel.unanalysed()))
         row1 = QHBoxLayout()
         row1.addWidget(self.pause_btn)

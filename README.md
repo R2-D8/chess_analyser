@@ -81,7 +81,8 @@ Right-click a variation move to delete it.
   piece silhouettes compared with 13 Lichess piece sets (`chessanalyser/data/pieces`, see SOURCES.md),
   chess rules, orientation from the rank numbers (or the pieces), side to move from the last-move
   highlight. Opens in edit mode to check; your fixes are remembered (`learned_pieces.json` in the data dir).
-- Each game in the list says how it ended (who won, by checkmate, resignation, on time, …, or why it was a draw).
+- Each game in the list says how it ended (who won, by checkmate, resignation, on time, …, or why it was a draw)
+  and after how many moves. The Rated / Unrated buttons choose which games are shown; unrated ones have a tag.
 - Pieces slide to their new squares when you step through a game, jump to a move or click a move on the board.
 - Board with top-N engine arrows (thicker = better), eval bar, eval graph and time-per-move graph (click to jump).
 - Right-drag to draw an arrow, right-click to highlight a square (Shift, Ctrl or Alt for other colours; the same

@@ -88,6 +88,12 @@ def ending(game: dict) -> str:
     return f"Draw {DRAW_HOW.get(code, '')}".rstrip()
 
 
+def move_count(game: dict) -> int:
+    """Full moves played (White's and Black's move together are one; a last move by White alone counts too)."""
+    halfmoves = len(game.get("tcn", "")) // 2  # chess.com's compact move list: two characters per move
+    return (halfmoves + 1) // 2
+
+
 def opening_name(game: dict) -> str:
     url = game.get("eco", "")
     if not url:
