@@ -4,10 +4,24 @@ from __future__ import annotations
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory
 
+# Buttons that stay pressed: the styles only make them slightly darker, so fill them with the accent colour
+PRESSED_BUTTONS = """
+QToolButton:checked {
+    background: palette(highlight); color: palette(highlighted-text);
+    border: 1px solid palette(highlight); border-radius: 3px;
+}
+QToolButton:checked:hover { border-color: palette(text); }
+"""
+
 _system: tuple[str, QPalette] | None = None
 
 
 def apply_theme(name: str) -> None:
+    _apply_palette(name)
+    QApplication.instance().setStyleSheet(PRESSED_BUTTONS)
+
+
+def _apply_palette(name: str) -> None:
     global _system
     app = QApplication.instance()
     if _system is None:
