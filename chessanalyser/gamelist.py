@@ -485,7 +485,7 @@ class GameListView(QListWidget):
 
 
 class GameRowDelegate(QStyledItemDelegate):
-    ROW_H = 64
+    ROW_H = 82
 
     def __init__(self, panel: GameListPanel):
         super().__init__(panel)
@@ -537,6 +537,7 @@ class GameRowDelegate(QStyledItemDelegate):
         small.setPointSizeF(base.pointSizeF() * 0.9)
         top = QRectF(0, rect.top() + 9, 0, 22)
         bottom = QRectF(0, rect.top() + 33, 0, 20)
+        third = QRectF(0, rect.top() + 54, 0, 20)
         left_v = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
         def text_at(x: float, w: float, row: QRectF, font: QFont, color: QColor, s: str) -> None:
@@ -576,6 +577,7 @@ class GameRowDelegate(QStyledItemDelegate):
         p.drawEllipse(QRectF(x, top.center().y() - 6, 12, 12))
         text_at(x + 18, opp_w - 18, top, bold, text, f"vs {opp['username']} ({opp.get('rating', '?')})")
         text_at(x, opp_w, bottom, small, dim, chesscom.opening_name(g) or "—")
+        text_at(x, graph.left() - 10 - x, third, small, text, chesscom.ending(g))
         x += opp_w + 10
 
         text_at(x, res_w, top, bold, QColor(RESULT_COLOR[outcome]), outcome.capitalize())

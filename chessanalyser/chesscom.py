@@ -13,6 +13,13 @@ TIMEOUT = 20
 LOSS_RESULTS = {"checkmated", "timeout", "resigned", "lose", "abandoned", "kingofthehill",
                 "threecheck", "bughousepartnerlose"}
 
+# how a game ended, from the loser's result code, or both players' code in a draw
+WIN_HOW = {"checkmated": "by checkmate", "resigned": "by resignation", "timeout": "on time",
+           "abandoned": "by abandonment"}
+DRAW_HOW = {"agreed": "by agreement", "repetition": "by repetition", "stalemate": "by stalemate",
+            "insufficient": "by insufficient material", "50move": "by the 50-move rule",
+            "timevsinsufficient": "by timeout vs insufficient material"}
+
 
 def list_archives(username: str) -> list[str]:
     """Months with games, oldest first, as 'YYYY/MM'."""
@@ -67,6 +74,18 @@ def result_for(game: dict, username: str) -> tuple[str, str]:
     else:
         outcome = "draw"
     return ("white" if me_white else "black"), outcome
+
+
+def ending(game: dict) -> str:
+    """How the game finished: 'name won by resignation', 'Draw by stalemate', …"""
+    for winner, loser in (("white", "black"), ("black", "white")):
+        if game[winner].get("result") == "win":
+            how = WIN_HOW.get(game[loser].get("result", ""), "")
+            return f"{game[winner]['username']} won {how}".rstrip()
+    code = game["white"].get("result", "")
+    if code == "aborted":
+        return "Game aborted"
+    return f"Draw {DRAW_HOW.get(code, '')}".rstrip()
 
 
 def opening_name(game: dict) -> str:
