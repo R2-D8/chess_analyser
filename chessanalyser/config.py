@@ -109,6 +109,15 @@ class Settings:
     animation: str = "normal"  # see ANIMATIONS
     sounds: str = "wood"  # see SOUND_SETS
     board_theme: str = "Brown"
+    # "Board image" button
+    image_to: str = "clipboard"  # "clipboard", "folder" or "both"
+    image_folder: str = ""  # "" = the Pictures folder
+    image_size: int = 1200  # board width in pixels, without the eval bar
+    image_drawings: bool = True  # your arrows and highlighted squares
+    image_arrows: int = 0  # engine arrows, 0..MULTIPV (not the number on screen)
+    image_badge: bool = True
+    image_eval_bar: bool = False
+    image_eval_number: bool = True  # only with the bar
     app_theme: str = "system"
     # "chesscom": all badges (Brilliant … Blunder); "lichess": only inaccuracy/mistake/blunder
     classification_style: str = "chesscom"
@@ -127,6 +136,11 @@ class Settings:
         s = cls(**{k: v for k, v in data.items() if k in known})
         s.normalise_accounts()
         return s
+
+    @property
+    def wanted_lines(self) -> int:
+        """Engine lines needed per position, for the arrows on screen and in board images."""
+        return max(1, min(max(self.arrows, self.image_arrows), MULTIPV))
 
     @property
     def main_account(self) -> str:

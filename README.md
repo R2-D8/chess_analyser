@@ -88,6 +88,10 @@ Right-click a variation move to delete it.
 - Right-drag to draw an arrow, right-click to highlight a square (Shift, Ctrl or Alt for other colours; the same
   again removes it). Left-click the board to clear them. Each position keeps its drawings until you leave the game.
   Chess.com look (default) or Lichess look in the settings. Also on the analysis board, except while editing a position.
+- "Hide engine" (under the board) hides the engine arrows, move badge and eval bar on the board; click again to show them.
+- "Board image" (under the board) copies the board as a picture, or saves it as PNG in a folder. Settings → Image: where
+  it goes, its size, and whether it has your drawings, the move badge, the eval bar (and its number) and 0–3 engine
+  arrows. What "Hide engine" hides is left out of the picture too.
 - Looks (settings, with a live preview): plain, wood, marble, … boards, 13 piece sets, colours for the engine arrows,
   right-click drawings and last move, animation speed, legal move dots.
 - Move sounds (six sets or off): move, capture and check, when you play a move or step one move forward.

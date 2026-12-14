@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QP
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget
 
-from .config import ANIMATIONS, BOARD_IMAGES, BOARD_THEMES, PIECE_SETS, Settings
+from .config import ANIMATIONS, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, Settings
 
 DATA = Path(__file__).parent / "data"
 LAST_MOVE_ALPHA = 105
@@ -69,10 +69,14 @@ class BoardWidget(QWidget):
         self.board = chess.Board()
         self.flipped = False
         self.last_move: chess.Move | None = None
-        self.arrows: list[tuple[chess.Square, chess.Square, float]] = []  # from, to, width 0..1
+        self.arrows: list[tuple[chess.Square, chess.Square, float]] = []  # engine: from, to, width 0..1
+        self.arrow_count = MULTIPV  # how many of them are shown
         self.marker: tuple[chess.Square, str] | None = None  # square, classification
         self.show_coords = True
         self.show_eval_bar = True
+        self.show_eval_number = True  # in the bar
+        self.bar_w, self.bar_gap = self.BAR_W, self.BAR_GAP
+        self.engine_hidden = False  # no engine arrows, badge and eval bar for now ("Hide engine" button)
         self.eval_win: float | None = None  # White's win chance, for the eval bar
         self.eval_label = ""
         self.light = QColor("#f0d9b5")
@@ -195,6 +199,7 @@ class BoardWidget(QWidget):
         self.piece_set = s.piece_set if s.piece_set in PIECE_SETS else PIECE_SETS[0]
         self.show_coords = s.show_coords
         self.show_eval_bar = s.show_eval_bar
+        self.arrow_count = s.arrows
         self.show_legal_moves = s.show_legal_moves
         self.arrow_color = QColor(s.engine_arrow_color)
         self.last_move_color = QColor(s.last_move_color) if s.show_last_move else None
@@ -220,6 +225,10 @@ class BoardWidget(QWidget):
         self.arrows = arrows
         self.update()
 
+    def set_engine_hidden(self, hidden: bool) -> None:
+        self.engine_hidden = hidden
+        self.update()
+
     def set_drawings(self, shapes: dict[tuple[chess.Square, chess.Square], int]) -> None:
         """Drawings of the current position: (from, to) -> colour slot."""
         self._drawings[self.board.fen()] = shapes
@@ -242,9 +251,13 @@ class BoardWidget(QWidget):
     # --- geometry ---------------------------------------------------------------------
     BAR_W, BAR_GAP = 20, 6
 
+    def bar_space(self) -> int:
+        """Width taken by the eval bar. Also while the engine is hidden, so the board doesn't move."""
+        return self.bar_w + self.bar_gap if self.show_eval_bar else 0
+
     def _geom(self) -> tuple[int, int, int]:
         """Square size and top-left corner of the board (eval bar sits to its left)."""
-        extra = self.BAR_W + self.BAR_GAP if self.show_eval_bar else 0
+        extra = self.bar_space()
         sq = max(1, min(self.width() - extra, self.height()) // 8)
         x0 = (self.width() - 8 * sq - extra) // 2 + extra
         return sq, x0, (self.height() - 8 * sq) // 2
@@ -293,6 +306,10 @@ class BoardWidget(QWidget):
     # --- painting --------------------------------------------------------------------
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
+        self.paint(p)
+        p.end()
+
+    def paint(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         sq, x0, y0 = self._geom()
         picture = self._board_pixmap(sq)
@@ -318,7 +335,7 @@ class BoardWidget(QWidget):
             if square in filled:
                 p.fillRect(rect, filled[square])
 
-        if self.show_eval_bar:
+        if self.show_eval_bar and not self.engine_hidden:
             self._paint_eval_bar(p)
 
         if self.board.is_check():
@@ -360,7 +377,7 @@ class BoardWidget(QWidget):
                 else:
                     p.drawEllipse(rect.center(), sq * 0.15, sq * 0.15)
 
-        for frm, to, width in reversed(self.arrows):
+        for frm, to, width in reversed([] if self.engine_hidden else self.arrows[:self.arrow_count]):
             color = QColor(self.arrow_color)
             color.setAlpha(int(90 + 90 * max(0.0, min(1.0, width))))
             self._paint_arrow(p, frm, to, width, sq, color)
@@ -370,7 +387,7 @@ class BoardWidget(QWidget):
             elif self.draw_style == "lichess":
                 self._paint_circle(p, frm, sq, self._draw_color(frm, to, slot))
 
-        if self.marker and self.marker[0] not in self._slides:  # the badge appears when the piece arrives
+        if self.marker and not self.engine_hidden and self.marker[0] not in self._slides:  # the badge appears when the piece arrives
             self._paint_marker(p, sq)
 
         if self._drag_from is not None and self._drag_pos is not None:
@@ -378,12 +395,11 @@ class BoardWidget(QWidget):
             if piece:
                 p.drawPixmap(QPointF(self._drag_pos.x() - sq / 2, self._drag_pos.y() - sq / 2),
                              self._pixmap(piece, sq))
-        p.end()
 
     def _paint_eval_bar(self, p: QPainter) -> None:
         sq, x0, y0 = self._geom()
         h = 8 * sq
-        bar = QRectF(x0 - self.BAR_GAP - self.BAR_W, y0, self.BAR_W, h)
+        bar = QRectF(x0 - self.bar_gap - self.bar_w, y0, self.bar_w, h)
         p.fillRect(bar, QColor("#403d39"))
         if self.eval_win is None:
             return
@@ -394,15 +410,18 @@ class BoardWidget(QWidget):
             p.fillRect(QRectF(bar.left(), bar.bottom() - white_h, bar.width(), white_h), QColor("#f2f2f2"))
         p.setPen(QColor(128, 128, 128, 140))
         p.drawLine(QPointF(bar.left(), bar.center().y()), QPointF(bar.right(), bar.center().y()))
+        if not self.show_eval_number:
+            return
+        scale = self.bar_w / self.BAR_W
         font = QFont(self.font())
-        font.setPixelSize(9)
+        font.setPixelSize(round(9 * scale))
         font.setBold(True)
         p.setFont(font)
         white_ahead = self.eval_win >= 50
         at_bottom = white_ahead != self.flipped
         p.setPen(QColor("#403d39") if white_ahead else QColor("#f2f2f2"))
-        rect = QRectF(bar.left(), bar.bottom() - 18, bar.width(), 16) if at_bottom \
-            else QRectF(bar.left(), bar.top() + 2, bar.width(), 16)
+        rect = QRectF(bar.left(), bar.bottom() - 18 * scale, bar.width(), 16 * scale) if at_bottom \
+            else QRectF(bar.left(), bar.top() + 2 * scale, bar.width(), 16 * scale)
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.eval_label)
 
     def _paint_coords(self, p: QPainter, sq: int) -> None:
@@ -842,7 +861,7 @@ class BoardArea(QWidget):
     def relayout(self) -> None:
         w, h = self.width(), self.height()
         th, bh = self.top_bar.sizeHint().height(), self.bottom_bar.sizeHint().height()
-        extra = BoardWidget.BAR_W + BoardWidget.BAR_GAP if self.board.show_eval_bar else 0
+        extra = self.board.bar_space()
         sq = max(1, min(w - extra, h - th - bh) // 8)
         y = (h - 8 * sq - th - bh) // 2
         self.board.setGeometry(0, y + th, w, 8 * sq)

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import analysis as an
 from .board import BoardArea, BoardWidget
+from .boardimage import export_board
 from .chesscom import result_for, time_label
 from .batch import LIVE, MANUAL, BatchManager, alt_limit, deep_limit, describe, plan_game
 from .config import APP_ID, APP_NAME, MULTIPV, Settings
@@ -153,6 +154,18 @@ class MainWindow(QMainWindow):
             b.setMinimumWidth(40)
             b.clicked.connect(fn)
             nav.addWidget(b)
+        nav.addSpacing(12)
+        self.hide_btn = QToolButton()
+        self.hide_btn.setText("Hide engine")
+        self.hide_btn.setToolTip("Hide the engine arrows, move badge and evaluation bar on the board")
+        self.hide_btn.setCheckable(True)
+        self.hide_btn.toggled.connect(self._hide_engine)
+        nav.addWidget(self.hide_btn)
+        image_btn = QToolButton()
+        image_btn.setText("Board image")
+        image_btn.setToolTip("Copy or save the board as an image (Settings → Image)")
+        image_btn.clicked.connect(lambda: self._export_image(self.board))
+        nav.addWidget(image_btn)
         nav.addStretch(1)
 
         self.eval_graph = EvalGraph()
@@ -227,6 +240,8 @@ class MainWindow(QMainWindow):
         # ---- screen 3: analysis board (free analysis, set up positions)
         self.sandbox = AnalysisBoardPage(self.settings, self.engine)
         self.sandbox.back_requested.connect(self._board_back)
+        self.sandbox.hide_engine.connect(self._hide_engine)
+        self.sandbox.image_requested.connect(lambda: self._export_image(self.sandbox.board))
         self._board_return = 0  # screen to go back to
         self.stack.addWidget(self.sandbox)
         self.setCentralWidget(self.stack)
@@ -548,7 +563,7 @@ class MainWindow(QMainWindow):
         live_running = False
         on_screen = self.stack.currentIndex() == 1
         if on_screen and not board.is_game_over():
-            want = max(1, min(self.settings.arrows, MULTIPV, board.legal_moves.count()))
+            want = max(1, min(self.settings.wanted_lines, board.legal_moves.count()))
             cached = self.evals.get(info.epd)
             target = 0
             if not self._is_game_move(node):
@@ -599,7 +614,7 @@ class MainWindow(QMainWindow):
         self.board.set_eval(info.win, eval_label(board, entry) if info.win is not None else "")
 
         entry = self._display_entry(info.epd)
-        self.board.set_arrows(engine_arrows(board, entry[1], self.settings.arrows) if entry else [])
+        self.board.set_arrows(engine_arrows(board, entry[1], MULTIPV) if entry else [])
         if board.is_checkmate():
             self.lines.set_message("<b>Checkmate</b>")
         elif board.is_game_over():
@@ -645,6 +660,20 @@ class MainWindow(QMainWindow):
         self.flipped = not self.flipped
         self._refresh_summary()
         self._refresh_position()
+
+    def _hide_engine(self, hidden: bool) -> None:
+        """Hide or show again what the engine draws on the board, on both screens."""
+        for page in (self, self.sandbox):
+            page.board.set_engine_hidden(hidden)
+            page.hide_btn.setChecked(hidden)
+
+    def _export_image(self, board: BoardWidget) -> None:
+        try:
+            message = export_board(board, self.settings)
+        except OSError as e:
+            QMessageBox.warning(self, "Board image", f"The image could not be saved:\n{e}")
+            return
+        self.statusBar().showMessage(message, 8000)
 
     def _goto_ply(self, ply: int) -> None:
         if 0 <= ply < len(self.mainline):

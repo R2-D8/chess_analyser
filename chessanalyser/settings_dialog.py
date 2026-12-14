@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import replace
 
 import chess
 from PySide6.QtCore import Qt, Signal
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .board import DRAW_ARROWS, BoardWidget
+from .boardimage import board_image, default_folder
 from .config import ANIMATIONS, APP_THEMES, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, SOUND_SETS, Settings
 from .engine import start_engine
 from .sounds import Sounds
@@ -247,11 +249,73 @@ class SettingsDialog(QDialog):
         form.addRow(reset)
         tabs.addTab(page, "Arrows")
 
+        # --- Board image ----------------------------------------------------------------------
+        page = QWidget()
+        form = QFormLayout()
+        self.image_to = self._combo({"clipboard": "Copy to the clipboard", "folder": "Save in a folder",
+                                     "both": "Copy and save"}, s.image_to)
+        form.addRow("“Board image” button", self.image_to)
+        self.image_folder = QLineEdit(s.image_folder)
+        self.image_folder.setPlaceholderText(default_folder())
+        self.image_browse = QPushButton("Browse…")
+        self.image_browse.clicked.connect(self._browse_image_folder)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self.image_folder, 1)
+        folder_row.addWidget(self.image_browse)
+        form.addRow("Folder", folder_row)
+        self.image_to.currentIndexChanged.connect(self._image_to_changed)
+        self._image_to_changed()
+        self.image_size = QSpinBox()
+        self.image_size.setRange(240, 4000)
+        self.image_size.setSingleStep(80)
+        self.image_size.setSuffix(" px")
+        self.image_size.setValue(s.image_size)
+        form.addRow("Board size", self.image_size)
+        self.image_drawings = QCheckBox("My arrows and highlighted squares")
+        self.image_drawings.setChecked(s.image_drawings)
+        form.addRow(self.image_drawings)
+        self.image_badge = QCheckBox("Move badge (!!, ?, ??, …)")
+        self.image_badge.setChecked(s.image_badge)
+        form.addRow(self.image_badge)
+        self.image_eval_bar = QCheckBox("Evaluation bar")
+        self.image_eval_bar.setChecked(s.image_eval_bar)
+        form.addRow(self.image_eval_bar)
+        self.image_eval_number = QCheckBox("Number in the evaluation bar")
+        self.image_eval_number.setChecked(s.image_eval_number)
+        self.image_eval_number.setEnabled(s.image_eval_bar)
+        self.image_eval_bar.toggled.connect(self.image_eval_number.setEnabled)
+        form.addRow(self.image_eval_number)
+        self.image_arrows = QSpinBox()
+        self.image_arrows.setRange(0, MULTIPV)
+        self.image_arrows.setValue(s.image_arrows)
+        self.image_arrows.setSpecialValueText("off")
+        form.addRow("Engine arrows (top moves)", self.image_arrows)
+        form.addRow(_note("What “Hide engine” hides on the board is left out of the image too. Board, pieces, "
+                          "coordinates, last move and colours are as on the Board and Arrows tabs."))
+        self._image_source = BoardWidget()  # position for the preview
+        board = chess.Board()
+        for san in ("e4", "e5", "Nf3"):
+            move = board.push_san(san)
+        self._image_source.set_position(board, move)
+        self._image_source.set_eval(54, "0.4")
+        self._image_source.set_marker((move.to_square, "inaccuracy"))
+        self._image_source.set_drawings({(chess.F1, chess.B5): 0, (chess.D4, chess.D4): 0})
+        self._image_preview = QLabel()
+        self._image_preview.setFixedSize(346, 320)
+        self._image_preview.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        row = QHBoxLayout(page)
+        row.setSpacing(16)
+        row.addLayout(form, 1)
+        row.addWidget(self._image_preview, 0, Qt.AlignmentFlag.AlignTop)
+        tabs.addTab(page, "Image")
+
         for combo in (self.board_theme, self.piece_set, self.draw_style):
             combo.currentIndexChanged.connect(self._update_previews)
-        for box in (self.eval_bar, self.coords, self.last_move):
+        for box in (self.eval_bar, self.coords, self.last_move, self.image_drawings, self.image_badge,
+                    self.image_eval_bar, self.image_eval_number):
             box.toggled.connect(self._update_previews)
-        self.arrows.valueChanged.connect(self._update_previews)
+        for spin in (self.arrows, self.image_arrows):
+            spin.valueChanged.connect(self._update_previews)
         for button in (self.arrow_color, self.last_move_color, *self.draw_colors):
             button.changed.connect(self._update_previews)
 
@@ -330,10 +394,24 @@ class SettingsDialog(QDialog):
         engine = [(chess.B8, chess.C6, 1.0), (chess.G8, chess.F6, 0.6), (chess.D7, chess.D6, 0.3)]
         for preview in self._previews:
             preview.apply_settings(s)
-            preview.set_arrows(engine[:s.arrows])
+            preview.set_arrows(engine)
         # on the Arrows tab also one drawing per colour: an arrow and a square, then arrows
         self._previews[1].set_drawings({(chess.F1, chess.B5): 0, (chess.G5, chess.G5): 0, (chess.D2, chess.D4): 1,
                                         (chess.C2, chess.C3): 2, (chess.H2, chess.H4): 3, (chess.A2, chess.A4): 4})
+
+        self._image_source.set_arrows(engine)
+        self._image_preview.setPixmap(QPixmap.fromImage(board_image(self._image_source, replace(s, image_size=320))))
+
+    def _image_to_changed(self) -> None:
+        saves = self.image_to.currentData() != "clipboard"
+        self.image_folder.setEnabled(saves)
+        self.image_browse.setEnabled(saves)
+
+    def _browse_image_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Folder for board images",
+                                                self.image_folder.text() or default_folder())
+        if path:
+            self.image_folder.setText(path)
 
     def _draw_style_changed(self) -> None:
         for button, color in zip(self.draw_colors, DRAW_ARROWS[self.draw_style.currentData()]):
@@ -452,6 +530,14 @@ class SettingsDialog(QDialog):
             animation=self.animation.currentData(),
             sounds=self.sound_set.currentData(),
             board_theme=self.board_theme.currentText(),
+            image_to=self.image_to.currentData(),
+            image_folder=self.image_folder.text().strip(),
+            image_size=self.image_size.value(),
+            image_drawings=self.image_drawings.isChecked(),
+            image_arrows=self.image_arrows.value(),
+            image_badge=self.image_badge.isChecked(),
+            image_eval_bar=self.image_eval_bar.isChecked(),
+            image_eval_number=self.image_eval_number.isChecked(),
             app_theme=self.app_theme.currentData(),
             classification_style=self.style.currentData(),
             inaccuracy=self.inacc.value(),

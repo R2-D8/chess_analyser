@@ -200,6 +200,8 @@ class _EditPanel(QWidget):
 
 class AnalysisBoardPage(QWidget):
     back_requested = Signal()
+    hide_engine = Signal(bool)
+    image_requested = Signal()
 
     def __init__(self, settings: Settings, engine, parent=None):
         super().__init__(parent)
@@ -266,6 +268,18 @@ class AnalysisBoardPage(QWidget):
             b.setMinimumWidth(40)
             b.clicked.connect(fn)
             nav.addWidget(b)
+        nav.addSpacing(12)
+        self.hide_btn = QToolButton()
+        self.hide_btn.setText("Hide engine")
+        self.hide_btn.setToolTip("Hide the engine arrows, move badge and evaluation bar on the board")
+        self.hide_btn.setCheckable(True)
+        self.hide_btn.toggled.connect(self.hide_engine)
+        nav.addWidget(self.hide_btn)
+        image_btn = QToolButton()
+        image_btn.setText("Board image")
+        image_btn.setToolTip("Copy or save the board as an image (Settings → Image)")
+        image_btn.clicked.connect(self.image_requested)
+        nav.addWidget(image_btn)
         nav.addStretch(1)
         self.turn_label = QLabel()
         self.turn_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -398,7 +412,7 @@ class AnalysisBoardPage(QWidget):
         self.moves.render(self.game, self.current, self.classes, [])
 
     def _wanted_lines(self, board: chess.Board) -> int:
-        return max(1, min(self.settings.arrows, MULTIPV, board.legal_moves.count()))
+        return max(1, min(self.settings.wanted_lines, board.legal_moves.count()))
 
     def _show_position(self) -> None:
         node = self.current
@@ -426,7 +440,7 @@ class AnalysisBoardPage(QWidget):
         board = info.board
         entry = self._entry(info.epd)
         self.board.set_eval(info.win, eval_label(board, entry) if info.win is not None else "")
-        self.board.set_arrows(engine_arrows(board, entry[1], self.settings.arrows) if entry else [])
+        self.board.set_arrows(engine_arrows(board, entry[1], MULTIPV) if entry else [])
         if board.is_checkmate():
             self.lines.set_message("<b>Checkmate</b>")
         elif board.is_game_over():
