@@ -255,7 +255,7 @@ def _balance(board: chess.Board, color: chess.Color) -> int:
 def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bool:
     """Does the move give up material (at least 2 pawns' worth)?
 
-    Either the moved piece is left en prise (attacked by something cheaper, or undefended), or
+    Either the moved piece is left en prise (something cheaper can take it, or it's undefended), or
     the engine's main line after the move shows the mover still down material two plies later.
     """
     mover = parent_board.turn
@@ -266,7 +266,8 @@ def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bo
     board.push(move)
     piece = board.piece_at(move.to_square)
     if piece is not None and VALUES[piece.piece_type] >= 3:
-        attackers = board.attackers(not mover, move.to_square)
+        # legal captures only: a pinned piece attacks the square but can't take
+        attackers = {m.from_square for m in board.legal_moves if m.to_square == move.to_square}
         if attackers:
             cheapest = min(VALUES[board.piece_at(sq).piece_type] or 100 for sq in attackers)
             defended = board.is_attacked_by(mover, move.to_square)
