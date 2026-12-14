@@ -371,7 +371,7 @@ class AnalysisBoardPage(QWidget):
             node, board = stack.pop()
             self.info[id(node)] = _Info(board, board.epd())
             for child in node.variations:
-                b = board.copy(stack=False)
+                b = board.copy()  # with the moves before it, to see repetitions
                 b.push(child.move)
                 stack.append((child, b))
 
@@ -399,7 +399,8 @@ class AnalysisBoardPage(QWidget):
             cls = an.classify_full(parent.board, node.move, parent.win, here.win,
                                    self._entry(parent.epd), self._entry(here.epd),
                                    node.parent.move if node.parent.parent is not None else None,
-                                   self.classes.get(id(node.parent)), book[id(node)], thresholds)
+                                   self.classes.get(id(node.parent)), book[id(node)], thresholds,
+                                   an.drawn_by_rule(here.board))
             if cls:
                 self.classes[id(node)] = cls
 
@@ -426,7 +427,7 @@ class AnalysisBoardPage(QWidget):
         self.board_area.show_material(board, self.flipped)
 
         thinking = False
-        if self.active and not board.is_game_over():
+        if self.active and not an.game_over(board):
             cached = self.cache.get(info.epd)
             want = self._wanted_lines(board)
             if not (cached and cached[0] >= self.settings.live_depth and len(cached[1]) >= want):
@@ -443,7 +444,7 @@ class AnalysisBoardPage(QWidget):
         self.board.set_arrows(engine_arrows(board, entry[1], MULTIPV) if entry else [])
         if board.is_checkmate():
             self.lines.set_message("<b>Checkmate</b>")
-        elif board.is_game_over():
+        elif an.game_over(board):
             self.lines.set_message("<b>Draw</b>")
         elif not entry or not entry[1]:
             self.lines.set_message("<i>Live engine thinking…</i>" if thinking else "")
@@ -509,7 +510,7 @@ class AnalysisBoardPage(QWidget):
             child = next((c for c in node.variations if c.move == move), None)
             if child is None:
                 child = node.add_variation(move)
-                b = self.info[id(node)].board.copy(stack=False)
+                b = self.info[id(node)].board.copy()
                 b.push(move)
                 self.info[id(child)] = _Info(b, b.epd())
                 added = True

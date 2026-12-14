@@ -72,6 +72,8 @@ Right-click a variation move to delete it.
   `analysis.classify_full`). Book = positions from Lichess's CC0 opening list (`chessanalyser/data/book.txt`).
   Settings → Classification switches back to Lichess style (inaccuracy / mistake / blunder only).
 - Accuracy uses the Lichess formula.
+- A third repetition or the 50-move rule counts as a draw, as on chess.com: repeating in a won position is a blunder,
+  even if the engine (which doesn't know the moves before) calls it the best move.
 - Analysis board (button on the game list, "Analysis board" on a game, or File → Analysis board / Ctrl+B):
   free analysis from the start position, a game position, or a position you set up with "Edit position"
   (piece palette, side to move, castling, FEN). Moves form a variation tree. The live engine thinks to the

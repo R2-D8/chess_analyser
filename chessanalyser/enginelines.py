@@ -16,7 +16,7 @@ from .board import BoardPopup, BoardWidget
 def engine_arrows(board: chess.Board, lines: list[dict], count: int) -> list[tuple[int, int, float]]:
     """Top `count` moves as arrows; thicker = better (by win-chance loss vs. the best move)."""
     arrows = []
-    if count <= 0 or board.is_game_over():
+    if count <= 0 or an.game_over(board):
         return arrows
     best = None
     for line in lines[:count]:
@@ -30,8 +30,8 @@ def engine_arrows(board: chess.Board, lines: list[dict], count: int) -> list[tup
 
 
 def eval_label(board: chess.Board, entry: tuple[int, list[dict]] | None) -> str:
-    if board.is_game_over():
-        return board.result().replace("1/2-1/2", "½")
+    if an.game_over(board):
+        return an.result(board).replace("1/2-1/2", "½")
     if entry and entry[1]:
         top = entry[1][0]
         return f"M{abs(top['mate'])}" if top.get("mate") is not None else f"{abs(top['cp']) / 100:.1f}"

@@ -413,7 +413,7 @@ class MainWindow(QMainWindow):
             node, board = stack.pop()
             self.info[id(node)] = NodeInfo(board, board.epd(), None)
             for child in node.variations:
-                b = board.copy(stack=False)
+                b = board.copy()  # with the moves before it, to see repetitions
                 b.push(child.move)
                 stack.append((child, b))
 
@@ -458,7 +458,8 @@ class MainWindow(QMainWindow):
             cls = an.classify_full(parent.board, node.move, parent.win, here.win,
                                    self._entry(parent.epd), self._entry(here.epd),
                                    node.parent.move if node.parent.parent is not None else None,
-                                   self.classes.get(id(node.parent)), book[id(node)], thresholds)
+                                   self.classes.get(id(node.parent)), book[id(node)], thresholds,
+                                   an.drawn_by_rule(here.board))
             if cls:
                 self.classes[id(node)] = cls
 
@@ -562,7 +563,7 @@ class MainWindow(QMainWindow):
         #   computed live to the same depth, then stored (not while "Analyse game" runs)
         live_running = False
         on_screen = self.stack.currentIndex() == 1
-        if on_screen and not board.is_game_over():
+        if on_screen and not an.game_over(board):
             want = max(1, min(self.settings.wanted_lines, board.legal_moves.count()))
             cached = self.evals.get(info.epd)
             target = 0
@@ -617,7 +618,7 @@ class MainWindow(QMainWindow):
         self.board.set_arrows(engine_arrows(board, entry[1], MULTIPV) if entry else [])
         if board.is_checkmate():
             self.lines.set_message("<b>Checkmate</b>")
-        elif board.is_game_over():
+        elif an.game_over(board):
             self.lines.set_message("<b>Draw</b>")
         elif not entry or not entry[1]:
             self.lines.set_message("<i>Live engine thinking…</i>" if live_running else
@@ -693,7 +694,7 @@ class MainWindow(QMainWindow):
             child = next((c for c in node.variations if c.move == move), None)
             if child is None:
                 child = node.add_variation(move)
-                b = self.info[id(node)].board.copy(stack=False)
+                b = self.info[id(node)].board.copy()
                 b.push(move)
                 self.info[id(child)] = NodeInfo(b, b.epd(), None)
                 cached = self.db.get_eval(b.epd())

@@ -91,12 +91,29 @@ def line_win_pct(line: dict) -> float:
     return win_pct_cp(line["cp"])
 
 
+def drawn_by_rule(board: chess.Board) -> bool:
+    """Third repetition or 50-move rule: chess.com ends the game there by itself.
+
+    Stored evaluations don't know this (they're per position, without what came before). The board
+    needs its move stack for the repetition.
+    """
+    return board.is_repetition(3) or board.is_fifty_moves()
+
+
+def game_over(board: chess.Board) -> bool:
+    return board.is_game_over() or drawn_by_rule(board)
+
+
+def result(board: chess.Board) -> str:
+    """Result of a finished game."""
+    return board.result() if board.is_game_over() else "1/2-1/2"
+
+
 def terminal_win_pct(board: chess.Board) -> float | None:
     """White's win chance if the game is over in this position, else None."""
     if board.is_checkmate():
         return 0.0 if board.turn == chess.WHITE else 100.0
-    if board.is_stalemate() or board.is_insufficient_material() or board.is_fivefold_repetition() \
-            or board.is_seventyfive_moves():
+    if board.is_stalemate() or board.is_insufficient_material() or drawn_by_rule(board):
         return 50.0
     return None
 
@@ -233,12 +250,12 @@ def format_clock(seconds: float | None) -> str:
 
 def classify_move(parent_board: chess.Board, move: chess.Move, before: float | None, after: float | None,
                   parent_entry: tuple[int, list[dict]] | None,
-                  thresholds: tuple[float, float, float]) -> str | None:
+                  thresholds: tuple[float, float, float], drawn: bool = False) -> str | None:
     """Classification of `move` played in `parent_board`, or None (unknown/fine/engine's best)."""
     if before is None or after is None:
         return None
-    if parent_entry and parent_entry[1] and parent_entry[1][0]["move"] == move.uci():
-        return None  # the engine's best move is never a mistake
+    if not drawn and parent_entry and parent_entry[1] and parent_entry[1][0]["move"] == move.uci():
+        return None  # the engine's best move is never a mistake (unless it repeats into a draw)
     return classify(before, after, parent_board.turn, thresholds)
 
 
@@ -300,8 +317,12 @@ def _mover_pct(white_pct: float, mover: chess.Color) -> float:
 
 def classify_full(parent_board: chess.Board, move: chess.Move, before: float | None, after: float | None,
                   parent_entry, after_entry, prev_move: chess.Move | None, prev_cls: str | None,
-                  book: bool, thresholds: tuple[float, float, float]) -> str | None:
+                  book: bool, thresholds: tuple[float, float, float], drawn: bool = False) -> str | None:
     """Classify a move in the current style. before/after: White's win chance around the move.
+
+    drawn: the move ended the game by repetition or the 50-move rule. The engine's lines don't know
+    that, so its top move can then be a mistake (a win given away), and any move that saves a worse
+    position is Best.
 
     Chess.com-style rules (approximations; chess.com's are not public):
       Forced     only one legal move
@@ -317,7 +338,7 @@ def classify_full(parent_board: chess.Board, move: chess.Move, before: float | N
                  weren't already completely winning
     """
     if STYLE != "chesscom":
-        return classify_move(parent_board, move, before, after, parent_entry, thresholds)
+        return classify_move(parent_board, move, before, after, parent_entry, thresholds, drawn)
     if parent_board.legal_moves.count() == 1:
         return FORCED
     if book:
@@ -329,17 +350,19 @@ def classify_full(parent_board: chess.Board, move: chess.Move, before: float | N
     mb, ma = _mover_pct(before, mover), _mover_pct(after, mover)
     loss = mb - ma
     best_uci = parent_entry[1][0]["move"] if parent_entry and parent_entry[1] else None
-    if move.uci() != best_uci and loss >= inacc:
+    if (drawn or move.uci() != best_uci) and loss >= inacc:
         cls = BLUNDER if loss >= blun else MISTAKE if loss >= mist else INACCURACY
         if cls in (MISTAKE, BLUNDER) and prev_cls in (MISTAKE, BLUNDER) and ma >= 50:
             return MISS
         return cls
-    if move.uci() == best_uci:
+    if move.uci() == best_uci or (drawn and loss <= 0):
         base = BEST
     elif loss <= 2:
         base = EXCELLENT
     else:
         base = GOOD
+    if drawn:
+        return base
     if base in (BEST, EXCELLENT) and ma >= 50 and mb <= 90 and is_sacrifice(parent_board, move, after_entry):
         return BRILLIANT
     if base == BEST and parent_entry and len(parent_entry[1]) >= 2 and mb < 97:
@@ -381,7 +404,7 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
     boards = [game.board()]
     moves = []
     for node in game.mainline():
-        b = boards[-1].copy(stack=False)
+        b = boards[-1].copy()  # with the moves before it, to see repetitions
         moves.append(node.move)
         b.push(node.move)
         boards.append(b)
@@ -389,8 +412,8 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
     wins = [position_win_pct(b, e) for b, e in zip(boards, entries)]
     scores, labels = [], ["Start"]
     for b, e in zip(boards, entries):
-        if b.is_game_over():
-            scores.append(b.result())
+        if game_over(b):
+            scores.append(result(b))
         else:
             scores.append(score_text(e[1][0]) if e and e[1] else "")
     marks: dict[int, str] = {}
@@ -404,7 +427,8 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
         labels.append(f"{num} {before_board.san(move)}")
         book = book and in_book(boards[ply].epd())
         cls = classify_full(before_board, move, wins[ply - 1], wins[ply], entries[ply - 1], entries[ply],
-                            moves[ply - 2] if ply >= 2 else None, classes[-1], book, thresholds)
+                            moves[ply - 2] if ply >= 2 else None, classes[-1], book, thresholds,
+                            drawn_by_rule(boards[ply]))
         classes.append(cls)
         if cls:
             counts[cls][0 if before_board.turn == chess.WHITE else 1] += 1
