@@ -43,6 +43,7 @@ If the app doesn't open, look in `log.txt` in the data folder (see "Where data i
 | F | flip the board |
 | Esc | back to the game list |
 | Ctrl+B | analysis board |
+| Ctrl+T | stats |
 | Ctrl+V | import a position from a screenshot (on the analysis board) |
 | Ctrl+, | settings |
 
@@ -61,6 +62,18 @@ Right-click a variation move to delete it.
   manage them (add, remove, make main) in Settings → Account. Each account keeps its cached games,
   analysis and its own batch queue; removing an account deletes no data. Only the active
   account's queue runs, and only the main account's new games are queued automatically.
+- Stats (button on the game list, or Ctrl+T) of the active account, with filters for time control, rated/unrated and
+  period. Click a bar, number or opening to list its games, and a game to open it:
+  - Overview: ratings, records and puzzles from chess.com, rating over time, streaks, best win, games per month.
+  - Results: by colour, time control and opponent's strength (compared with what Elo predicts), how games end.
+  - Openings: results and accuracy per opening and colour, best and worst ones, first moves.
+  - Time and habits: by hour, weekday, after a win or loss, game number in a session, time per move, time trouble.
+  - Move quality (analysed games only): accuracy over time and by phase, blunders and other moves per game, won and
+    lost positions, blunders by time left and time spent.
+
+  Variants and games from a set-up position don't count. The first time you open the page, the account's whole
+  history is downloaded (about 3 KB per game); the game list still only shows the months you load there. The
+  definitions are in `chessanalyser/stats.py`.
 - Batch queue (foldable panel on the game list): tick games, or right-click for bulk options, to have them
   deep-analysed in the background while the app is open. The queue is stored in the database (it survives
   restarts and reboots) and every finished position is saved, so nothing is lost when it's interrupted.

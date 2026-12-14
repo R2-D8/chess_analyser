@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 
 import requests
 
-API = "https://api.chess.com/pub/player/{user}/games"
+PLAYER = "https://api.chess.com/pub/player/{user}"
+API = PLAYER + "/games"
 HEADERS = {"User-Agent": "chess-analyser-desktop/0.1 (personal game review tool)"}
 TIMEOUT = 20
 
@@ -39,6 +40,17 @@ def fetch_month(username: str, ym: str) -> list[dict]:
     r = requests.get(f"{API.format(user=username.lower())}/{ym}", headers=HEADERS, timeout=TIMEOUT)
     r.raise_for_status()
     return r.json().get("games", [])
+
+
+def fetch_profile(username: str) -> dict:
+    """{'player': joined, league, …, 'stats': ratings and records per time class, puzzles}."""
+    url = PLAYER.format(user=username.lower())
+    out = {}
+    for key, address in (("player", url), ("stats", url + "/stats")):
+        r = requests.get(address, headers=HEADERS, timeout=TIMEOUT)
+        r.raise_for_status()
+        out[key] = r.json()
+    return out
 
 
 def month_is_final(ym: str, fetched_at: float) -> bool:

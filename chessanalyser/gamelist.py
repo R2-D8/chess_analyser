@@ -60,6 +60,7 @@ class GameListPanel(QWidget):
     open_at = Signal(dict, int)  # click on a row's eval graph: open at that ply
     new_games = Signal(list)  # games played since the last check, newest first
     board_requested = Signal()  # "Analysis board" button
+    stats_requested = Signal()  # "Stats" button
     account_chosen = Signal(str)  # account drop-down: switch to this account
     add_account = Signal()  # account drop-down: "Add account…"
 
@@ -103,12 +104,16 @@ class GameListPanel(QWidget):
         board_btn = QPushButton("Analysis board")
         board_btn.setToolTip("Free analysis: from the start position or a position you set up (Ctrl+B)")
         board_btn.clicked.connect(self.board_requested)
+        stats_btn = QPushButton("Stats")
+        stats_btn.setToolTip("Rating, results, openings, habits and move quality (Ctrl+T)")
+        stats_btn.clicked.connect(self.stats_requested)
         top = QHBoxLayout()
         top.addWidget(self.account_box)
         top.addWidget(self.title)
         for b in self.filters.values():
             top.addWidget(b)
         top.addStretch(1)  # not on the title: it's hidden when there are accounts, and the buttons would stretch
+        top.addWidget(stats_btn)
         top.addWidget(board_btn)
         top.addWidget(self.queue_toggle)
         top.addWidget(refresh)

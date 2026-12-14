@@ -31,8 +31,10 @@ from .preview import game_header, player_name, summary_table
 from .sandbox import OWNER as BOARD_OWNER, AnalysisBoardPage
 from .settings_dialog import SettingsDialog
 from .sounds import Sounds
+from .statspage import StatsPage
 from .theme import apply_theme
 
+STATS = 3  # the statistics' place in the stack of screens
 PARTIAL_MIN_DEPTH = 12  # shallower unfinished live lines are not worth keeping
 
 
@@ -116,6 +118,10 @@ class MainWindow(QMainWindow):
         act.setShortcut(QKeySequence("Ctrl+B"))
         act.triggered.connect(lambda: self.show_board())
         menu.addAction(act)
+        act = QAction("S&tats", self)
+        act.setShortcut(QKeySequence("Ctrl+T"))
+        act.triggered.connect(self.show_stats)
+        menu.addAction(act)
         act = QAction("&Settings…", self)
         act.setShortcut(QKeySequence("Ctrl+,"))
         act.triggered.connect(self.open_settings)
@@ -133,6 +139,14 @@ class MainWindow(QMainWindow):
         self.games.board_requested.connect(lambda: self.show_board())
         self.games.account_chosen.connect(self.switch_account)
         self.games.add_account.connect(self.add_account)
+        self.games.stats_requested.connect(self.show_stats)
+
+        # ---- screen 4: statistics
+        self.stats = StatsPage(self.db)
+        self.stats.back_requested.connect(self.show_list)
+        self.stats.account_chosen.connect(self.switch_account)
+        self.stats.game_chosen.connect(self._open_from_stats)
+        self.batch.game_done.connect(self.stats.game_analysed)
         self._sync_accounts()
 
         # ---- screen 2: analysis
@@ -216,16 +230,16 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(1, 2)
         self.splitter.setSizes([820, 480])
 
-        back = QPushButton("← Games")
-        back.setToolTip("Back to the game list (Esc)")
-        back.clicked.connect(self.show_list)
+        self.back = QPushButton()
+        self.back.clicked.connect(self._game_back)
+        self._set_game_return(False)
         self.game_title = QLabel()
         self.game_title.setTextFormat(Qt.TextFormat.RichText)
         to_board = QPushButton("Analysis board")
         to_board.setToolTip("Open this position on the analysis board (edit it, play from it)")
         to_board.clicked.connect(self._open_position_on_board)
         top = QHBoxLayout()
-        top.addWidget(back)
+        top.addWidget(self.back)
         top.addWidget(self.game_title, 1)
         top.addWidget(to_board)
         self.analysis_page = QWidget()
@@ -244,6 +258,7 @@ class MainWindow(QMainWindow):
         self.sandbox.image_requested.connect(lambda: self._export_image(self.sandbox.board))
         self._board_return = 0  # screen to go back to
         self.stack.addWidget(self.sandbox)
+        self.stack.addWidget(self.stats)
         self.setCentralWidget(self.stack)
         self.sounds = Sounds(self)
         for board in (self.board, self.sandbox.board):
@@ -253,7 +268,7 @@ class MainWindow(QMainWindow):
         self.board.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for key, fn in ((Qt.Key.Key_Left, self.go_prev), (Qt.Key.Key_Right, self.go_next),
                         (Qt.Key.Key_Home, self.go_first), (Qt.Key.Key_End, self.go_last),
-                        (Qt.Key.Key_F, self.flip), (Qt.Key.Key_Escape, self.show_list)):
+                        (Qt.Key.Key_F, self.flip), (Qt.Key.Key_Escape, self._game_back)):
             sc = QShortcut(QKeySequence(key), self.analysis_page)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(fn)
@@ -276,6 +291,7 @@ class MainWindow(QMainWindow):
         # can start a new background thread while the app is quitting.
         self.batch.shutdown()
         self.games.refresh_timer.stop()
+        self.stats.shutdown()
         qs = QSettings(APP_ID, "window")
         qs.setValue("geometry", self.saveGeometry())
         qs.setValue("analysis_splitter", self.splitter.saveState())
@@ -319,19 +335,52 @@ class MainWindow(QMainWindow):
         self.board_area.apply_settings(s)
         self.sounds.sound_set = s.sounds
         self.games.set_thresholds((s.inaccuracy, s.mistake, s.blunder))
+        self.stats.set_classification((s.inaccuracy, s.mistake, s.blunder))
         self.sandbox.apply_settings(s)
         self.games.set_auto_refresh(s.auto_refresh_min)
 
     # ================================================================ opening games
     def show_list(self) -> None:
-        self.lines.hide_popup()
-        self.sandbox.set_active(False)
-        self.engine.stop_analysis()
-        self._keep_partials()
+        self._leave_boards()
         self.games.invalidate_summaries()  # analysis may have changed
         self.stack.setCurrentIndex(0)
         self._forget_variations()
         self.games.tree.setFocus()
+
+    def _leave_boards(self) -> None:
+        self.lines.hide_popup()
+        self.sandbox.set_active(False)
+        self.engine.stop_analysis()
+        self._keep_partials()
+
+    def show_stats(self) -> None:
+        if self.stack.currentIndex() == STATS:
+            return
+        self._leave_boards()
+        self.stack.setCurrentIndex(STATS)
+        self._forget_variations()
+        self.stats.open()
+        self.stats.setFocus()
+
+    def _open_from_stats(self, g: dict) -> None:
+        self.open_game(g)
+        self._set_game_return(True)
+
+    def _set_game_return(self, stats: bool) -> None:
+        """Where "back" goes from the game: the statistics or the game list."""
+        self._game_from_stats = stats
+        self.back.setText("← Stats" if stats else "← Games")
+        self.back.setToolTip(f"Back to the {'statistics' if stats else 'game list'} (Esc)")
+
+    def _game_back(self) -> None:
+        if not self._game_from_stats:
+            self.show_list()
+            return
+        self._leave_boards()
+        self.stack.setCurrentIndex(STATS)
+        self._forget_variations()
+        self.stats.resume()  # keeps the list of games that was open
+        self.stats.setFocus()
 
     def _show_analysis(self) -> None:
         self.sandbox.set_active(False)
@@ -343,6 +392,8 @@ class MainWindow(QMainWindow):
         index = self.stack.currentIndex()
         if index != 2:
             self._board_return = index
+        if index == STATS:  # the list is where the analysis board goes back to
+            self._board_return = 0
         self.lines.hide_popup()
         self.engine.stop_analysis()
         self._keep_partials()
@@ -365,6 +416,7 @@ class MainWindow(QMainWindow):
             self.show_list()
 
     def open_game(self, g: dict, ply: int | None = None) -> None:
+        self._set_game_return(False)
         if self.game_info and self.game_info["url"] == g["url"]:
             self._show_analysis()
             # same game: keep it (and any running analysis), but start from the initial position
@@ -878,6 +930,7 @@ class MainWindow(QMainWindow):
     def _sync_accounts(self) -> None:
         s = self.settings
         self.games.set_accounts(s.accounts, s.username, s.main_account)
+        self.stats.set_accounts(s.accounts, s.username)
 
     def switch_account(self, name: str) -> None:
         """Show another account's games and run its queue. Nothing is deleted: months, analysis,

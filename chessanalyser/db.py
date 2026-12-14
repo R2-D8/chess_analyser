@@ -41,11 +41,17 @@ CREATE TABLE IF NOT EXISTS analysed (
     description TEXT NOT NULL,
     done_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS move_quality (  -- per analysed game, for the stats page; can always be recomputed
+    url TEXT PRIMARY KEY,
+    key TEXT NOT NULL,           -- settings and analysis it was computed with (stats.quality_key)
+    data TEXT NOT NULL           -- JSON, see stats.quality_data
+);
 """
 
 
 class Database:
     def __init__(self, path: Path):
+        self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path)
         self.conn.execute("PRAGMA journal_mode=WAL")  # robust against crashes / power loss
@@ -146,6 +152,18 @@ class Database:
     def analysed_urls(self) -> dict[str, str]:
         return dict(self.conn.execute("SELECT url, description FROM analysed"))
 
+    def analysed_times(self) -> dict[str, float]:
+        return dict(self.conn.execute("SELECT url, done_at FROM analysed"))
+
+    # --- move quality (stats page) ----------------------------------------------
+    def get_quality(self) -> dict[str, tuple[str, dict]]:
+        return {url: (key, json.loads(data))
+                for url, key, data in self.conn.execute("SELECT url, key, data FROM move_quality")}
+
+    def put_quality(self, url: str, key: str, data: dict) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO move_quality VALUES (?,?,?)", (url, key, json.dumps(data)))
+
     # --- batch queue (one per account) ---------------------------------------------
     def queue_list(self, account: str) -> list[dict]:
         rows = self.conn.execute("SELECT game FROM queue WHERE account=? ORDER BY pos",
@@ -187,3 +205,14 @@ class Database:
     def set_meta(self, key: str, value: str) -> None:
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+
+
+class ReadOnlyDatabase(Database):
+    """A second connection for a background thread (a connection can't be shared between threads)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+    def close(self) -> None:
+        self.conn.close()

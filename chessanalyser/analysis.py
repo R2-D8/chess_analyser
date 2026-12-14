@@ -398,7 +398,7 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
     """Everything needed to summarise a game's mainline from stored evaluations.
 
     entry_for(epd) -> (depth, lines) | None.
-    Returns wins, scores, labels, marks {ply: class}, accuracy per colour, counts per class
+    Returns wins, scores, labels, classes per ply, marks {ply: class}, accuracy per colour, counts per class
     ([white, black]) and how many positions are evaluated.
     """
     boards = [game.board()]
@@ -438,7 +438,7 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
     if all(w is not None for w in wins):
         acc_w, acc_b = game_accuracy(wins, boards[0].turn == chess.WHITE)
     return {
-        "wins": wins, "scores": scores, "labels": labels, "marks": marks,
+        "wins": wins, "scores": scores, "labels": labels, "marks": marks, "classes": classes,
         "acc_white": acc_w, "acc_black": acc_b, "counts": counts,
         "evaluated": sum(w is not None for w in wins), "positions": len(wins),
     }
