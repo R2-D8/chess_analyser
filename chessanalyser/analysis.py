@@ -284,10 +284,13 @@ def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bo
     piece = board.piece_at(move.to_square)
     if piece is not None and VALUES[piece.piece_type] >= 3:
         # legal captures only: a pinned piece attacks the square but can't take
-        attackers = {m.from_square for m in board.legal_moves if m.to_square == move.to_square}
+        captures = [m for m in board.legal_moves if m.to_square == move.to_square]
+        attackers = {m.from_square for m in captures}
         if attackers:
             cheapest = min(VALUES[board.piece_at(sq).piece_type] or 100 for sq in attackers)
-            defended = board.is_attacked_by(mover, move.to_square)
+            # defended = every capture can be taken back. Played out rather than looked at, so a defender
+            # behind the capturing piece counts (rooks doubled on a file or rank, queen behind a bishop)
+            defended = all(_can_take_back(board, m) for m in captures)
             if VALUES[piece.piece_type] - captured_val >= 2 and (cheapest < VALUES[piece.piece_type] or not defended):
                 return True
     if after_entry and after_entry[1]:
@@ -303,6 +306,13 @@ def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bo
         if levels and max(levels) <= -2:
             return True
     return False
+
+
+def _can_take_back(board: chess.Board, capture: chess.Move) -> bool:
+    """After `capture`, can the side that was captured take back on that square?"""
+    b = board.copy(stack=False)
+    b.push(capture)
+    return any(m.to_square == capture.to_square for m in b.legal_moves)
 
 
 def _gives_mate(board: chess.Board, move: chess.Move) -> bool:
