@@ -5,11 +5,14 @@
 - Every analysed position is stored as soon as it is done, so an interrupted game
   (pause, preemption by a newer game, app closed) resumes where it stopped.
 - Pauses while "Analyse game" runs or the live engine thinks (resumes by itself),
-  or when the user pauses it (remembered across restarts).
+  when the user pauses it (remembered across restarts), or after a Stockfish error
+  (until Resume, a settings change or the next start).
 """
 from __future__ import annotations
 
 import io
+import logging
+import time
 
 import chess
 import chess.engine
@@ -21,7 +24,9 @@ from .config import Settings
 from .db import Database
 from .engine import GameAnalysisWorker
 
-USER, MANUAL, LIVE = "user", "manual", "live"
+USER, MANUAL, LIVE, ERROR = "user", "manual", "live", "error"  # pause reasons
+
+log = logging.getLogger(__name__)
 
 
 def deep_limit(s: Settings) -> chess.engine.Limit:
@@ -112,6 +117,7 @@ class BatchManager(QObject):
         self.account = settings.username
         self.queue: list[dict] = db.queue_list(self.account)
         self.paused: set[str] = {USER} if db.get_meta("batch_paused") == "1" else set()
+        self.error = ""  # why the batch stopped (ERROR pause)
         self.worker: GameAnalysisWorker | None = None
         self.current_url: str | None = None
         self.progress = (0, 0)  # positions done, total (for the current game)
@@ -121,6 +127,9 @@ class BatchManager(QObject):
         self._resume_timer.setSingleShot(True)
         self._resume_timer.timeout.connect(self._schedule)
         QTimer.singleShot(1500, self._schedule)  # start shortly after the window is up
+        log.info("Batch queue of %r: %d game(s)%s, at %s, low priority %s", self.account, len(self.queue),
+                 ", paused by the user (remembered from an earlier session)" if self.paused else "",
+                 describe(settings), settings.batch_low_priority)
 
     # ------------------------------------------------------------------ queue editing
     def urls(self) -> list[str]:
@@ -134,7 +143,11 @@ class BatchManager(QObject):
             return
         self.db.queue_add(self.account, games, front=front)
         self.queue = self.db.queue_list(self.account)
+        log.info("Queued %d game(s)%s for %r, %d in the queue", len(games), " at the front" if front else "",
+                 self.account, len(self.queue))
+        log.debug("Queued: %s", [g["url"] for g in games])
         if front and self.worker is not None and self.queue and self.queue[0]["url"] != self.current_url:
+            log.info("A game went to the front: switching to it")
             self._stop_worker()  # newest first: switch now (partial results are already stored)
         self.changed.emit()
         self._schedule()
@@ -142,6 +155,7 @@ class BatchManager(QObject):
     def remove(self, urls: list[str]) -> None:
         self.db.queue_remove(self.account, urls)
         self.queue = self.db.queue_list(self.account)
+        log.info("Removed %d game(s) from the queue, %d left", len(urls), len(self.queue))
         if self.current_url in urls:
             self._stop_worker()
         self.changed.emit()
@@ -152,6 +166,7 @@ class BatchManager(QObject):
         self.add(games, front=True)
 
     def clear(self) -> None:
+        log.info("Queue of %r cleared", self.account)
         self.db.queue_clear(self.account)
         self.queue = []
         self._stop_worker()
@@ -166,14 +181,22 @@ class BatchManager(QObject):
         self._stop_worker()
         self.account = account
         self.queue = self.db.queue_list(account)
+        log.info("Batch switched to %r's queue: %d game(s)", account, len(self.queue))
         self.changed.emit()
         self._schedule()
 
     # ------------------------------------------------------------------ pausing
-    def pause(self, reason: str) -> None:
+    def pause(self, reason: str, error: str = "") -> None:
+        """Pause for `reason` (USER, MANUAL, LIVE or ERROR with its message). The batch runs again
+        once every reason is gone."""
         self._resume_timer.stop()
+        if reason == ERROR:
+            self.error = error
         if reason not in self.paused:
             self.paused.add(reason)
+            # the live engine pauses the batch at every move you look at: only worth a debug line
+            log.log(logging.DEBUG if reason == LIVE else logging.INFO, "Batch paused (%s)%s; now paused for: %s",
+                    reason, f": {error}" if error else "", ", ".join(sorted(self.paused)))
             if reason == USER:
                 self.db.set_meta("batch_paused", "1")
             self._stop_worker()
@@ -183,6 +206,11 @@ class BatchManager(QObject):
         if reason not in self.paused:
             return
         self.paused.discard(reason)
+        if reason == ERROR:
+            self.error = ""
+        log.log(logging.DEBUG if reason == LIVE else logging.INFO, "Batch pause (%s) lifted%s; %s",
+                reason, f", restarting in {delay_ms / 1000:g} s" if delay_ms and not self.paused else "",
+                f"still paused for: {', '.join(sorted(self.paused))}" if self.paused else "nothing holds it now")
         if reason == USER:
             self.db.set_meta("batch_paused", "0")
         self.changed.emit()
@@ -191,13 +219,18 @@ class BatchManager(QObject):
 
     def apply_settings(self, settings: Settings) -> None:
         self.settings = settings
+        log.info("Batch settings: %s, threads %d, hash %d MB, low priority %s, Stockfish %s", describe(settings),
+                 settings.threads, settings.hash_mb, settings.batch_low_priority, settings.stockfish_path)
         if self.worker is not None:
             self._stop_worker()  # restart with the new depth / threads
+        self.resume(ERROR)  # the settings may have fixed it: try again
         self._schedule()
 
     def status(self) -> str:
         if not self.queue:
             return "Queue empty"
+        if ERROR in self.paused:
+            return f"Stopped after an error: {self.error.rstrip('.')}. Press Resume to try again"
         if USER in self.paused:
             return "Paused"
         if MANUAL in self.paused:
@@ -211,6 +244,7 @@ class BatchManager(QObject):
     # ------------------------------------------------------------------ running
     def _stop_worker(self) -> None:
         if self.worker is not None:
+            log.debug("Stopping the batch worker (%s)", self.current_url)
             self.worker.cancel()
             self._stopping.add(self.worker)
             self.worker = None
@@ -219,7 +253,12 @@ class BatchManager(QObject):
 
     def _schedule(self) -> None:
         if self._closed or self.worker is not None or self.paused or self._stopping:
-            return  # a stopping worker re-schedules when it has finished
+            # a stopping worker re-schedules when it has finished
+            log.debug("Batch not starting a game: %s", "app closing" if self._closed else
+                      "already running" if self.worker is not None else
+                      f"paused for {', '.join(sorted(self.paused))}" if self.paused else
+                      f"waiting for {len(self._stopping)} worker(s) to stop")
+            return
         s = self.settings
         while self.queue:
             g = self.queue[0]
@@ -227,19 +266,24 @@ class BatchManager(QObject):
             stored = self.db.get_evals([b.epd() for b in boards])
             items, _quick = plan_game(boards, stored, s)
             if not items:  # already done (e.g. analysed manually)
+                log.info("%s is already analysed", g["url"])
                 self._finish_game(g["url"])
                 continue
             self._start(g, items, sum(not b.is_game_over() for b in boards))
             return
+        log.debug("Batch queue of %r is empty", self.account)
         self.changed.emit()
 
     def _start(self, g: dict, items: list[dict], total: int) -> None:
         url = g["url"]
         worker = GameAnalysisWorker(self.settings, [("Batch", deep_limit(self.settings), items)], multipv=1,
                                     alt_limit=alt_limit(self.settings),
-                                    low_priority=self.settings.batch_low_priority)
+                                    low_priority=self.settings.batch_low_priority, name="batch")
         done_before = max(0, total - len(items))
-        state = {"failed": False}
+        state = {"failed": ""}
+        started = time.monotonic()
+        log.info("Batch: analysing %s (%d of %d positions still to do, %d in the queue)", url, len(items),
+                 total, len(self.queue))
 
         def stored(epd: str, depth: int, lines: list) -> None:
             if self.db.put_eval(epd, depth, lines):
@@ -251,7 +295,8 @@ class BatchManager(QObject):
                 self.changed.emit()
 
         def failed(msg: str) -> None:
-            state["failed"] = True
+            state["failed"] = msg
+            log.error("Batch worker failed on %s: %s", url, msg)
             self.failed.emit(msg)
 
         def finished() -> None:
@@ -261,9 +306,12 @@ class BatchManager(QObject):
                 self.worker = None
                 self.current_url = None
                 if state["failed"]:
-                    self.pause(USER)  # don't loop on a broken engine; user can resume
+                    self.pause(ERROR, state["failed"])  # don't loop on a broken engine
                     return
+                log.info("Batch: finished %s in %.0f s", url, time.monotonic() - started)
                 self._finish_game(url)
+            else:
+                log.debug("Stopped batch worker for %s ended after %.0f s", url, time.monotonic() - started)
             self._schedule()
 
         worker.position_done.connect(stored)
@@ -287,8 +335,11 @@ class BatchManager(QObject):
 
     def shutdown(self) -> None:
         """Stop for good (app closing). Finished positions are already stored."""
+        if not self._closed:
+            log.info("Batch shutting down (%d game(s) left in the queue)", len(self.queue))
         self._closed = True
         self._resume_timer.stop()
         self._stop_worker()
         for w in list(self._stopping):
-            w.wait(30000)
+            if not w.wait(30000):
+                log.warning("A batch worker did not stop within 30 s")

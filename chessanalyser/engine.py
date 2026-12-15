@@ -19,6 +19,9 @@ import chess.engine
 from PySide6.QtCore import QThread, Signal
 
 from .config import MULTIPV, Settings
+from .log import name_thread
+
+log = logging.getLogger(__name__)
 
 
 class _IgnoreEndedEngines(logging.Filter):
@@ -65,13 +68,28 @@ def start_engine(path: str, low_priority: bool = False) -> chess.engine.SimpleEn
 
 
 def open_engine(settings: Settings, low_priority: bool = False) -> chess.engine.SimpleEngine:
-    engine = start_engine(settings.stockfish_path, low_priority)
+    start = time.perf_counter()
+    try:
+        engine = start_engine(settings.stockfish_path, low_priority)
+    except OSError as e:  # not there, not executable: the message says it all
+        log.error("Could not start Stockfish at %r: %s", settings.stockfish_path, e)
+        raise
+    except Exception:
+        log.exception("Could not start Stockfish at %r", settings.stockfish_path)
+        raise
     opts = {}
     if "Threads" in engine.options:
         opts["Threads"] = max(1, int(settings.threads))
     if "Hash" in engine.options:
         opts["Hash"] = max(16, int(settings.hash_mb))
     engine.configure(opts)
+    try:
+        pid = engine.transport.get_pid()
+    except Exception:  # noqa: BLE001
+        pid = "?"
+    log.info("Started %s (pid %s, %s%s) in %.2f s", engine.id.get("name", "engine"), pid,
+             ", ".join(f"{k} {v}" for k, v in opts.items()), ", low priority" if low_priority else "",
+             time.perf_counter() - start)
     return engine
 
 
@@ -89,7 +107,8 @@ def set_idle_priority(engine: chess.engine.SimpleEngine) -> bool:
     for tid in tids:
         try:
             os.sched_setscheduler(tid, os.SCHED_IDLE, os.sched_param(0))
-        except OSError:
+        except OSError as e:
+            log.debug("Could not set idle priority on Stockfish thread %d: %s", tid, e)
             ok = False
     return ok
 
@@ -101,14 +120,17 @@ class GameAnalysisWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, settings: Settings, passes: list[tuple[str, chess.engine.Limit, list]],
-                 multipv: int = 1, alt_limit: chess.engine.Limit | None = None, low_priority: bool = False):
+                 multipv: int = 1, alt_limit: chess.engine.Limit | None = None, low_priority: bool = False,
+                 name: str = "analysis"):
         """passes: (name, limit, items) run one after another, e.g. a quick pass then a deep one.
 
         An item is a FEN, or {"fen", "played": uci | None, "alt_only": bool}: when the played move
         turns out to be the engine's best, a short extra search without it finds the 2nd-best move
         (needed to recognise "Great" moves). alt_only: the position is already analysed, only do that.
+        name: the thread's name in the log.
         """
         super().__init__()
+        self.name = name
         self.settings = settings.copy()
         self.passes = passes
         self.multipv = multipv
@@ -122,21 +144,29 @@ class GameAnalysisWorker(QThread):
         if self.low_priority and self._pid:
             # At idle priority, a busy PC may give Stockfish no CPU time even to obey "stop", so
             # closing or pausing would hang: end it instead. Finished positions are already stored.
+            log.debug("%s: ending Stockfish (pid %d)", self.name, self._pid)
             try:
                 # Windows has no SIGKILL; there SIGTERM ends the process at once too
                 os.kill(self._pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-            except OSError:
-                pass
+            except OSError as e:
+                log.debug("%s: Stockfish (pid %d) already gone: %s", self.name, self._pid, e)
 
     def run(self) -> None:
+        name_thread(self.name)
         s = self.settings
+        total = sum(len(items) for _name, _limit, items in self.passes)
+        log.info("%s: %d position(s) in %s", self.name, total,
+                 ", ".join(f"{n} ({len(items)}, {limit})" for n, limit, items in self.passes))
+        started = time.monotonic()
+        done = 0
         try:
             engine = open_engine(s, self.low_priority)
         except Exception as e:  # noqa: BLE001 - shown to the user
             self.failed.emit(f"Could not start Stockfish ({s.stockfish_path}): {e}")
             return
         if self.low_priority:
-            set_idle_priority(engine)
+            if not set_idle_priority(engine) and sys.platform != "win32":
+                log.info("%s: Stockfish could not be set to idle priority", self.name)
             try:
                 self._pid = engine.transport.get_pid()
             except Exception:  # noqa: BLE001
@@ -150,6 +180,7 @@ class GameAnalysisWorker(QThread):
                         return
                     if isinstance(item, str):
                         item = {"fen": item}
+                    t = time.monotonic()
                     board = chess.Board(item["fen"])
                     played = item.get("played")
                     best = played
@@ -168,15 +199,22 @@ class GameAnalysisWorker(QThread):
                         _depth, alt = lines_from_infos(infos)
                         if alt:
                             self.alt_done.emit(board.epd(), alt[0])
+                    done += 1
+                    log.debug("%s: %s %d/%d done in %.1f s: %s", self.name, name, i + 1, len(items),
+                              time.monotonic() - t, item["fen"])
                     self.progress.emit(name, i + 1, len(items))
         except Exception as e:  # noqa: BLE001
             if not self._cancel:  # a cancelled low-priority engine was ended on purpose
+                log.exception("%s: Stockfish error", self.name)
                 self.failed.emit(f"Stockfish error: {e}")
         finally:
+            log.info("%s: %s after %d of %d position(s), %.0f s", self.name,
+                     "cancelled" if self._cancel else "ended", done, total, time.monotonic() - started)
             try:
                 engine.quit()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                if not self._cancel:
+                    log.debug("%s: Stockfish did not quit cleanly: %s", self.name, e)
 
 
     def _search(self, engine, board, limit, multipv, root_moves=None) -> list | None:
@@ -250,6 +288,7 @@ class LiveEngine(QThread):
 
     # --- worker thread ----------------------------------------------------------
     def run(self) -> None:
+        name_thread("live-engine")
         engine: chess.engine.SimpleEngine | None = None
         try:
             while not self._quit:
@@ -264,6 +303,7 @@ class LiveEngine(QThread):
                 if self._quit:
                     break
                 if reconfigure and engine is not None:
+                    log.info("Live engine: restarting Stockfish with the new settings")
                     engine.quit()
                     engine = None
                 if request is None:
@@ -275,6 +315,8 @@ class LiveEngine(QThread):
                     except Exception as e:  # noqa: BLE001
                         self.failed.emit(f"Could not start Stockfish ({settings.stockfish_path}): {e}")
                         self._clear_active(request)
+                        # it may have said "busy" for the search before: the batch must not wait on it
+                        self.busy.emit(False)
                         continue
                 self.busy.emit(True)
                 ok = self._think(engine, *request)
@@ -282,12 +324,18 @@ class LiveEngine(QThread):
                 if not self._wake.is_set():
                     self.busy.emit(False)  # nothing new queued: really idle
                 if not ok:
+                    log.warning("Live engine: Stockfish broke, it starts again for the next position")
                     try:
                         engine.quit()
                     except Exception:  # noqa: BLE001
                         pass
                     engine = None
+        except Exception:
+            log.exception("Live engine thread crashed")
+            self.busy.emit(False)  # don't leave the batch paused for it
+            raise
         finally:
+            log.info("Live engine stopped")
             if engine is not None:
                 try:
                     engine.quit()
@@ -307,6 +355,8 @@ class LiveEngine(QThread):
         if board.is_game_over():
             return True
         epd = board.epd()
+        log.debug("Live engine (%s): depth %d, %d line(s): %s", owner, target_depth, multipv, fen)
+        start = time.monotonic()
         multipv = max(1, min(MULTIPV, multipv))
         expected = min(multipv, board.legal_moves.count())
         last_emit = 0.0
@@ -334,9 +384,14 @@ class LiveEngine(QThread):
                         self._search = None
                 if not self._wake.is_set():
                     depth, lines = lines_from_infos(an.multipv)
+                    log.debug("Live engine: depth %d reached in %.1f s", depth, time.monotonic() - start)
                     if lines:
                         self.finished_position.emit(owner, epd, depth, lines)
+                else:
+                    log.debug("Live engine: interrupted at depth %d after %.1f s", last_depth,
+                              time.monotonic() - start)
         except Exception as e:  # noqa: BLE001
+            log.exception("Live engine: Stockfish error on %s", fen)
             self.failed.emit(f"Stockfish error: {e}")
             return False
         return True

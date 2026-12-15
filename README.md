@@ -32,7 +32,8 @@ if yours is elsewhere (on Debian/Ubuntu it is `/usr/games/stockfish`), change th
 To update: close the app, download the ZIP again and replace the old folder. Your games, analysis and settings are
 stored elsewhere, so they are kept.
 
-If the app doesn't open, look in `log.txt` in the data folder (see "Where data is stored").
+If the app doesn't open or something goes wrong, look in `log.txt` in the data folder (Help → Open log folder, or
+see "Where data is stored"), and send it along when you report a problem.
 
 ## Keys
 
@@ -78,7 +79,8 @@ Right-click a variation move to delete it.
   deep-analysed in the background while the app is open. The queue is stored in the database (it survives
   restarts and reboots) and every finished position is saved, so nothing is lost when it's interrupted.
   New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front.
-  The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own.
+  The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own. If Stockfish fails,
+  it stops and the panel says why; Resume, changing the settings or restarting the app tries again.
 - Move badges, chess.com style (default): Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy,
   Mistake, Miss, Blunder, in chess.com-like colours. Graphs mark only mistakes, misses, blunders, greats and
   brilliants. Chess.com's exact rules aren't public, so these are approximations (documented in
@@ -127,9 +129,27 @@ Right-click a variation move to delete it.
 
 - Settings: `~/.config/chess-analyser/`
 - Games and evaluations: `~/.local/share/chess-analyser/chess.db`
+- Log: `~/.local/share/chess-analyser/log.txt` (the 5 older ones are `log.txt.1` … `log.txt.5`, about 1 MB each)
 
 On Windows `~` is your user folder (`C:\Users\<name>`). `start.bat` also keeps the downloaded Python packages there, in
 `.local\share\chess-analyser\venv`.
+
+## Logging
+
+Everything is logged in detail (DEBUG) to `log.txt`: startup info (versions, paths, settings), every chess.com
+request, Stockfish starts and errors, every batch pause and resume with its reason, queue changes, settings changes,
+and uncaught exceptions, Qt warnings and hard crashes. A terminal, if there is one, shows INFO and up. To log
+something new from a module:
+
+```python
+import logging
+log = logging.getLogger(__name__)
+
+log.info("Batch paused (%s)", reason)
+log.exception("Something failed")  # in an except block: with the traceback
+```
+
+Nothing else is needed; see `chessanalyser/log.py` (also `timed()`, to log how long a block took).
 
 The piece sets in `chessanalyser/data/pieces` come from Lichess; authors are listed in
 [SOURCES.md](chessanalyser/data/pieces/SOURCES.md). So do the board pictures

@@ -6,6 +6,7 @@ page is opened. Older months only count here; the game list keeps its own "Load 
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from datetime import datetime
@@ -25,6 +26,8 @@ from .charts import CLASS_COLOR, BarRow, Column, ColumnChart, LineChart, RowsCha
 from .db import Database, ReadOnlyDatabase
 from .gamelist import RESULT_COLOR
 from .preview import stored_summary
+
+log = logging.getLogger(__name__)
 
 DAY = 86400
 FEW = 5  # fewer games than this: drawn faded
@@ -50,14 +53,17 @@ class GamesLoader(QObject):
         self.cancelled = False
 
     def start(self) -> None:
-        threading.Thread(target=self._thread, daemon=True).start()
+        threading.Thread(target=self._thread, daemon=True, name="stats-games").start()
 
     def _thread(self) -> None:
         try:
             try:
                 problem = self._load()
             except Exception as e:  # noqa: BLE001
+                log.exception("Loading the stats games of %r failed", self.username)
                 problem = str(e)
+            if problem:
+                log.warning("Stats games of %r: %s", self.username, problem)
             self.finished.emit(self, problem)
         except RuntimeError:
             pass  # the app was closed meanwhile
@@ -67,8 +73,8 @@ class GamesLoader(QObject):
         try:
             try:
                 self.profile.emit(self, chesscom.fetch_profile(self.username))
-            except Exception:  # noqa: BLE001
-                pass  # the page shows the last known one
+            except Exception as e:  # noqa: BLE001
+                log.warning("Could not load the profile of %r, showing the last known one: %s", self.username, e)
             offline = ""
             try:
                 months = chesscom.list_archives(self.username)
@@ -86,7 +92,8 @@ class GamesLoader(QObject):
                 if not offline and not (stored and chesscom.month_is_final(ym, stored[1])):
                     try:
                         games = new = self._fetch(ym)
-                    except Exception:  # noqa: BLE001
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Could not download %s of %r: %s", ym, self.username, e)
                         missing.append(ym)
                 if games is None or self.cancelled:
                     continue
@@ -107,6 +114,7 @@ class GamesLoader(QObject):
                 response = getattr(e, "response", None)
                 if not wait or self.cancelled or response is None or response.status_code != 429:
                     raise
+                log.info("chess.com asks to slow down (429): waiting %d s", wait)
                 time.sleep(wait)  # too many requests: chess.com wants a break
         raise AssertionError
 
@@ -124,14 +132,15 @@ class QualityLoader(QObject):
         self.cancelled = False
 
     def start(self) -> None:
-        threading.Thread(target=self._thread, daemon=True).start()
+        threading.Thread(target=self._thread, daemon=True, name="stats-quality").start()
 
     def _thread(self) -> None:
         try:
             try:
                 self._load()
             except Exception:  # noqa: BLE001
-                pass  # those games stay out of the move statistics
+                # those games stay out of the move statistics
+                log.exception("Working out the move quality of %r's games failed", self.username)
             self.finished.emit(self)
         except RuntimeError:
             pass

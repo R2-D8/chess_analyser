@@ -1,6 +1,7 @@
 """List of the user's recent chess.com games (current + previous month, 'load older')."""
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import datetime
 from typing import Any, Callable
@@ -14,10 +15,12 @@ from PySide6.QtWidgets import (
 
 from . import chesscom
 from .db import Database
-from .batch import USER, BatchManager
+from .batch import ERROR, USER, BatchManager
 from .config import APP_ID
 from .graphs import paint_eval
 from .preview import stored_summary
+
+log = logging.getLogger(__name__)
 
 UNRATED_COLOR = QColor("#8a63b8")
 RESULT_COLOR = {"win": "#4caf50", "loss": "#e05555", "draw": "#9e9e9e"}
@@ -33,18 +36,20 @@ class Task(QObject):
     failed = Signal(str)
     ended = Signal()
 
-    def __init__(self, fn: Callable[[], Any]):
+    def __init__(self, fn: Callable[[], Any], what: str = "task"):
         super().__init__()
         self.fn = fn
+        self.what = what  # for the log
 
     def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._run, daemon=True, name=f"task: {self.what}").start()
 
     def _run(self) -> None:
         try:
             try:
                 self.done.emit(self.fn())
             except Exception as e:  # noqa: BLE001
+                log.warning("%s failed: %s", self.what, e, exc_info=True)
                 self.failed.emit(str(e))
             self.ended.emit()
         except RuntimeError:
@@ -205,11 +210,13 @@ class GameListPanel(QWidget):
         self.title.setText(self.username)
         self.status.setText("Loading games…")
         user = self.username
-        self._run(lambda: chesscom.list_archives(user), self._got_archives, self._archives_failed)
+        log.info("Loading the game list of %r", user)
+        self._run(lambda: chesscom.list_archives(user), self._got_archives, self._archives_failed,
+                  f"month list of {user}")
 
-    def _run(self, fn, on_done, on_fail) -> None:
+    def _run(self, fn, on_done, on_fail, what: str) -> None:
         gen = self._generation
-        task = Task(fn)
+        task = Task(fn, what)
         task.done.connect(lambda r: gen == self._generation and on_done(r))
         task.failed.connect(lambda e: gen == self._generation and on_fail(e))
         task.ended.connect(lambda: self._tasks.discard(task))
@@ -227,8 +234,10 @@ class GameListPanel(QWidget):
     def _archives_failed(self, error: str) -> None:
         cached = self.db.cached_months(self.username)
         if not cached:
+            log.warning("Could not load the games of %r, and none are stored", self.username)
             self.status.setText(f"Could not load games: {error}")
             return
+        log.info("Offline: showing the %d stored month(s) of %r", len(cached), self.username)
         self.offline = True
         self.archives = cached
         self.month_queue = cached[-2:][::-1]
@@ -268,12 +277,13 @@ class GameListPanel(QWidget):
 
         def failed(error: str) -> None:
             if cached:
+                log.info("Using the stored copy of %s", ym)
                 self._add_month(ym, cached[0])
             else:
                 self.status.setText(f"Could not load {ym}: {error}")
             self._next()
 
-        self._run(lambda: chesscom.fetch_month(user, ym), done, failed)
+        self._run(lambda: chesscom.fetch_month(user, ym), done, failed, f"games of {user} in {ym}")
 
     def _update_status(self) -> None:
         n = len(self.games)
@@ -289,6 +299,7 @@ class GameListPanel(QWidget):
 
     # --- new games ------------------------------------------------------------------
     def set_auto_refresh(self, minutes: int) -> None:
+        log.debug("Automatic check for new games: %s", f"every {minutes} min" if minutes > 0 else "off")
         if minutes > 0:
             self.refresh_timer.start(minutes * 60_000)
         else:
@@ -301,9 +312,12 @@ class GameListPanel(QWidget):
         if not self.loaded or self._tasks:
             if not self._tasks:
                 self.reload()
+            else:
+                log.debug("Not checking for new games: still loading (%d request(s))", len(self._tasks))
             return
         ym = chesscom.current_month()
         user = self.username
+        log.info("Checking for new games of %r", user)
         self.status.setText("Checking for new games…")
 
         def done(games: list[dict]) -> None:
@@ -312,6 +326,7 @@ class GameListPanel(QWidget):
                 self.loaded.append(ym)
             fresh = sorted((g for g in games if g["url"] not in self.games and g.get("rules") == "chess"
                             and "pgn" in g), key=lambda g: g.get("end_time", 0))
+            log.info("%d game(s) not listed yet", len(fresh))
             for g in fresh:  # oldest first, each inserted at the top -> newest ends up first
                 self.games[g["url"]] = g
                 if self._shown(g):
@@ -323,7 +338,7 @@ class GameListPanel(QWidget):
             self._update_status()
             self.status.setText(self.status.text() + f" — refresh failed: {error}")
 
-        self._run(lambda: chesscom.fetch_month(user, ym), done, failed)
+        self._run(lambda: chesscom.fetch_month(user, ym), done, failed, f"new games of {user}")
 
     def _check_new(self) -> None:
         """Games newer than the last check go to new_games. The very first check only sets the mark."""
@@ -336,6 +351,7 @@ class GameListPanel(QWidget):
             new = [g for g in self.games.values() if g.get("end_time", 0) > float(mark)]
             new.sort(key=lambda g: g.get("end_time", 0), reverse=True)
             if new:
+                log.info("%d new game(s) of %r since the last check", len(new), self.username)
                 self.new_games.emit(new)
         if mark is None or newest > float(mark):
             self.db.set_meta(key, str(newest))
@@ -728,17 +744,18 @@ class QueuePanel(QWidget):
         return [i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()]
 
     def _pause_clicked(self) -> None:
-
         batch = self.panel.batch
-        if USER in batch.paused:
+        if {USER, ERROR} & batch.paused:
+            log.info("Resume clicked")
+            batch.resume(ERROR)  # try again after an error
             batch.resume(USER)
         else:
+            log.info("Pause clicked")
             batch.pause(USER)
 
     def refresh(self) -> None:
-
         batch = self.panel.batch
-        self.pause_btn.setText("Resume" if USER in batch.paused else "Pause")
+        self.pause_btn.setText("Resume" if {USER, ERROR} & batch.paused else "Pause")
         self.title.setText(f"Batch analysis queue: {batch.account}" if batch.account
                            else "Batch analysis queue")
         status = batch.status()

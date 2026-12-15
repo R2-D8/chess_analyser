@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import gc
 import io
-from dataclasses import dataclass
+import logging
+from dataclasses import asdict, dataclass
 
 import chess
 import chess.engine
 import chess.pgn
-from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
     QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
@@ -26,6 +27,7 @@ from .engine import GameAnalysisWorker, LiveEngine
 from .enginelines import EngineLines, engine_arrows, eval_label
 from .gamelist import GameListPanel
 from .graphs import EvalGraph, TimeGraph
+from .log import LOG_FILE
 from .movelist import MoveList
 from .preview import game_header, player_name, summary_table
 from .sandbox import OWNER as BOARD_OWNER, AnalysisBoardPage
@@ -33,6 +35,8 @@ from .settings_dialog import SettingsDialog
 from .sounds import Sounds
 from .statspage import StatsPage
 from .theme import apply_theme
+
+log = logging.getLogger(__name__)
 
 STATS = 3  # the statistics' place in the stack of screens
 PARTIAL_MIN_DEPTH = 12  # shallower unfinished live lines are not worth keeping
@@ -129,6 +133,11 @@ class MainWindow(QMainWindow):
         act = QAction("&Quit", self)
         act.setShortcut(QKeySequence.StandardKey.Quit)
         act.triggered.connect(self.close)
+        menu.addAction(act)
+        menu = self.menuBar().addMenu("&Help")
+        act = QAction("Open &log folder", self)
+        act.setStatusTip(f"The folder with {LOG_FILE.name}: send that file along when you report a problem")
+        act.triggered.connect(self._open_log_folder)
         menu.addAction(act)
 
         # ---- screen 1: game list (each row shows accuracy + a small eval graph)
@@ -275,6 +284,11 @@ class MainWindow(QMainWindow):
 
         self.statusBar()
 
+    def _open_log_folder(self) -> None:
+        log.info("Opening the log folder")
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_FILE.parent))):
+            QMessageBox.information(self, APP_NAME, f"The log is here:\n{LOG_FILE}")
+
     def _restore_window(self) -> None:
         qs = QSettings(APP_ID, "window")
         geo = qs.value("geometry")
@@ -287,6 +301,7 @@ class MainWindow(QMainWindow):
             self.splitter.restoreState(state)
 
     def closeEvent(self, event) -> None:
+        log.info("Closing")
         # Stop the batch first, so nothing (a finished worker, the live engine going idle)
         # can start a new background thread while the app is quitting.
         self.batch.shutdown()
@@ -314,6 +329,9 @@ class MainWindow(QMainWindow):
             return
         new = dlg.result_settings()
         new.normalise_accounts()
+        old_values, new_values = asdict(self.settings), asdict(new)
+        changes = [f"{k} {old_values.get(k)!r} -> {v!r}" for k, v in new_values.items() if old_values.get(k) != v]
+        log.info("Settings changed: %s", ", ".join(changes) or "nothing")
         engine_changed = (new.stockfish_path, new.threads, new.hash_mb) != \
             (self.settings.stockfish_path, self.settings.threads, self.settings.hash_mb)
         self.settings = new
@@ -425,8 +443,10 @@ class MainWindow(QMainWindow):
         self._stop_game_analysis()
         game = chess.pgn.read_game(io.StringIO(g["pgn"]))
         if game is None:
+            log.warning("Could not read the PGN of %s", g["url"])
             QMessageBox.warning(self, APP_NAME, "Could not read this game's PGN.")
             return
+        log.info("Opening %s (%s – %s)", g["url"], g["white"]["username"], g["black"]["username"])
         self.game_info = g
         self.game = game
         self.board.clear_drawings()
@@ -724,8 +744,10 @@ class MainWindow(QMainWindow):
         try:
             message = export_board(board, self.settings)
         except OSError as e:
+            log.warning("Board image could not be saved: %s", e)
             QMessageBox.warning(self, "Board image", f"The image could not be saved:\n{e}")
             return
+        log.info("Board image: %s", message)
         self.statusBar().showMessage(message, 8000)
 
     def _goto_ply(self, ply: int) -> None:
@@ -777,6 +799,7 @@ class MainWindow(QMainWindow):
     # ================================================================ game analysis
     def _analyse_clicked(self) -> None:
         if self.worker is not None:
+            log.info("Game analysis cancelled")
             self._stop_game_analysis()
             self.statusBar().showMessage("Analysis cancelled.", 4000)
         else:
@@ -797,8 +820,9 @@ class MainWindow(QMainWindow):
             self._game_fully_analysed(url, desc)
             self.statusBar().showMessage("All positions are already analysed.", 4000)
             return
+        log.info("Analyse game: %s", url)
         self.batch.pause(MANUAL)  # the batch waits; it resumes when this analysis ends
-        worker = GameAnalysisWorker(s, passes, multipv=1, alt_limit=alt_limit(s))
+        worker = GameAnalysisWorker(s, passes, multipv=1, alt_limit=alt_limit(s), name="game-analysis")
         worker.alt_done.connect(self._alt_done)
         state = {"failed": False}
         worker.position_done.connect(self._position_done)
@@ -888,6 +912,7 @@ class MainWindow(QMainWindow):
             return  # cancelled
         self.worker = None
         self.progress.setVisible(False)
+        log.info("Game analysis of %s %s", url, "failed" if failed else "complete")
         self.batch.resume(MANUAL)
         if not failed:
             self._game_fully_analysed(url, desc)
@@ -935,6 +960,7 @@ class MainWindow(QMainWindow):
     def switch_account(self, name: str) -> None:
         """Show another account's games and run its queue. Nothing is deleted: months, analysis,
         and each account's queue stay in the database."""
+        log.info("Switching to account %r", name)
         self.settings.username = name
         self.settings.save()
         self.batch.set_account(name)
@@ -951,6 +977,7 @@ class MainWindow(QMainWindow):
             return
         existing = next((a for a in self.settings.accounts if a.lower() == name.lower()), None)
         if existing is None:
+            log.info("Account %r added", name)
             self.settings.accounts.append(name)  # the first account added becomes the main one
             existing = name
         self.switch_account(existing)
@@ -974,5 +1001,6 @@ class MainWindow(QMainWindow):
             self._refresh_all()
 
     def _engine_failed(self, message: str) -> None:
+        log.error("Engine failed: %s", message)
         self.statusBar().showMessage(message, 10000)
         QMessageBox.warning(self, APP_NAME, message + "\n\nCheck the Stockfish path in Settings.")

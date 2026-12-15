@@ -1,15 +1,19 @@
 """Move sounds (data/sounds, WAV files named <set>-<move|capture|check>.wav)."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl
 
 from .config import SOUND_SETS
 
+log = logging.getLogger(__name__)
+
 try:
     from PySide6.QtMultimedia import QSoundEffect
-except ImportError:  # e.g. a Linux without the system's audio libraries: no sounds, the rest works
+except ImportError as e:  # e.g. a Linux without the system's audio libraries: no sounds, the rest works
+    log.warning("No move sounds: Qt Multimedia can't be loaded (%s)", e)
     QSoundEffect = None
 
 SOUNDS_DIR = Path(__file__).parent / "data" / "sounds"

@@ -1,7 +1,9 @@
 """chess.com public data API (no login needed)."""
 from __future__ import annotations
 
+import logging
 import re
+import time
 from datetime import datetime, timezone
 
 import requests
@@ -10,6 +12,8 @@ PLAYER = "https://api.chess.com/pub/player/{user}"
 API = PLAYER + "/games"
 HEADERS = {"User-Agent": "chess-analyser-desktop/0.1 (personal game review tool)"}
 TIMEOUT = 20
+
+log = logging.getLogger(__name__)
 
 LOSS_RESULTS = {"checkmated", "timeout", "resigned", "lose", "abandoned", "kingofthehill",
                 "threecheck", "bughousepartnerlose"}
@@ -22,9 +26,22 @@ DRAW_HOW = {"agreed": "by agreement", "repetition": "by repetition", "stalemate"
             "timevsinsufficient": "by timeout vs insufficient material"}
 
 
+def _get(url: str) -> requests.Response:
+    """GET from chess.com; every request, its answer and how long it took go to the log."""
+    start = time.perf_counter()
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        log.warning("GET %s failed after %.1f s: %s", url, time.perf_counter() - start, e)
+        raise
+    log.log(logging.DEBUG if r.ok else logging.WARNING, "GET %s -> %d (%d bytes, %.1f s)", url, r.status_code,
+            len(r.content), time.perf_counter() - start)
+    return r
+
+
 def list_archives(username: str) -> list[str]:
     """Months with games, oldest first, as 'YYYY/MM'."""
-    r = requests.get(API.format(user=username.lower()) + "/archives", headers=HEADERS, timeout=TIMEOUT)
+    r = _get(API.format(user=username.lower()) + "/archives")
     if r.status_code == 404:
         raise ValueError(f"chess.com user '{username}' not found")
     r.raise_for_status()
@@ -37,7 +54,7 @@ def list_archives(username: str) -> list[str]:
 
 
 def fetch_month(username: str, ym: str) -> list[dict]:
-    r = requests.get(f"{API.format(user=username.lower())}/{ym}", headers=HEADERS, timeout=TIMEOUT)
+    r = _get(f"{API.format(user=username.lower())}/{ym}")
     r.raise_for_status()
     return r.json().get("games", [])
 
@@ -47,7 +64,7 @@ def fetch_profile(username: str) -> dict:
     url = PLAYER.format(user=username.lower())
     out = {}
     for key, address in (("player", url), ("stats", url + "/stats")):
-        r = requests.get(address, headers=HEADERS, timeout=TIMEOUT)
+        r = _get(address)
         r.raise_for_status()
         out[key] = r.json()
     return out

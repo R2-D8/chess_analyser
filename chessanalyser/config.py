@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 APP_ID = "chess-analyser"
 APP_NAME = "Chess Analyser"
@@ -130,9 +133,16 @@ class Settings:
     def load(cls) -> "Settings":
         try:
             data = json.loads(SETTINGS_FILE.read_text())
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            log.info("No settings file yet (%s): using the defaults", SETTINGS_FILE)
+            return cls()
+        except (OSError, ValueError) as e:
+            log.warning("Could not read the settings (%s): using the defaults. %s", SETTINGS_FILE, e)
             return cls()
         known = {f.name for f in fields(cls)}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            log.debug("Ignoring unknown settings: %s", ", ".join(unknown))
         s = cls(**{k: v for k, v in data.items() if k in known})
         s.normalise_accounts()
         return s
@@ -166,6 +176,7 @@ class Settings:
     def save(self) -> None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2))
+        log.debug("Settings saved to %s", SETTINGS_FILE)
 
     def copy(self) -> "Settings":
         return Settings(**asdict(self))  # asdict deep-copies the accounts list

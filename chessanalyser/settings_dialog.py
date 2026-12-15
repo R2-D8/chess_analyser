@@ -1,6 +1,7 @@
 """Settings page."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from dataclasses import replace
@@ -19,6 +20,8 @@ from .boardimage import board_image, default_folder
 from .config import ANIMATIONS, APP_THEMES, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, SOUND_SETS, Settings
 from .engine import start_engine
 from .sounds import Sounds
+
+log = logging.getLogger(__name__)
 
 
 def _note(text: str) -> QLabel:
@@ -487,8 +490,10 @@ class SettingsDialog(QDialog):
             engine = start_engine(path)
             name = engine.id.get("name", "unknown engine")
             engine.quit()
+            log.info("Engine test OK: %s at %r", name, path)
             QMessageBox.information(self, "Stockfish", f"OK: {name}")
         except Exception as e:  # noqa: BLE001
+            log.warning("Engine test failed for %r", path, exc_info=True)
             found = shutil.which("stockfish")
             hint = f"\n\nFound one at {found}" if found else ""
             QMessageBox.warning(self, "Stockfish", f"Could not start '{path}':\n{e}{hint}")

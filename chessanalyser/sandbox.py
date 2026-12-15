@@ -5,6 +5,7 @@ results are cached in memory only (until the app closes), never written to the d
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import chess
@@ -20,7 +21,10 @@ from . import analysis as an
 from .board import BoardArea, BoardWidget, piece_pixmap
 from .config import MULTIPV, PIECE_SETS, Settings
 from .enginelines import EngineLines, engine_arrows, eval_label
+from .log import timed
 from .movelist import MoveList
+
+log = logging.getLogger(__name__)
 
 OWNER = "board"  # tag for this screen's live-engine requests
 
@@ -644,7 +648,8 @@ class AnalysisBoardPage(QWidget):
         from . import imagepos  # numpy is loaded only when needed
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            result = imagepos.recognise(image)
+            with timed(log, f"Reading a position from a {image.width()}×{image.height()} image", logging.INFO):
+                result = imagepos.recognise(image)
         except imagepos.NotFound as e:
             QApplication.restoreOverrideCursor()
             QMessageBox.information(self, "Import image", f"{e}\n\nIt works with screenshots of digital boards "
@@ -658,6 +663,7 @@ class AnalysisBoardPage(QWidget):
         self.start_edit(result.board)
         self._import = (result.features, result.board.copy())
         count = len(result.board.piece_map())
+        log.info("Image import: %d pieces, %s, %s", count, result.board.fen(), "; ".join(result.notes))
         self.edit_panel.notes.setText(
             f"Read {count} pieces from the image. Check them, fix anything wrong and click Done; "
             "the app remembers your fixes for next time.<br>" + "<br>".join(result.notes))
@@ -670,6 +676,8 @@ class AnalysisBoardPage(QWidget):
         features, recognised = self._import
         self._import = None
         changed = sum(final.piece_at(sq) != recognised.piece_at(sq) for sq in chess.SQUARES)
+        log.info("Image import: %d square(s) fixed by hand%s", changed,
+                 ", learning from them" if changed <= max(4, len(recognised.piece_map()) // 3) else "")
         if changed <= max(4, len(recognised.piece_map()) // 3):
             from . import imagepos
             imagepos.learn(features, final)

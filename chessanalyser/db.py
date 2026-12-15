@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS months (
@@ -57,11 +60,13 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")  # robust against crashes / power loss
         self._migrate_queue()
         self.conn.executescript(SCHEMA)
+        log.info("Database %s opened (%.1f MB)", path, path.stat().st_size / 1e6 if path.exists() else 0)
 
     def _migrate_queue(self) -> None:
         """The queue used to be one for all accounts: give its rows account '' (see queue_adopt)."""
         cols = [r[1] for r in self.conn.execute("PRAGMA table_info(queue)")]
         if cols and "account" not in cols:
+            log.info("Database: giving the old shared batch queue an account column")
             with self.conn:
                 self.conn.execute("ALTER TABLE queue RENAME TO queue_old")
                 self.conn.executescript(SCHEMA)
