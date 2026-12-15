@@ -9,10 +9,10 @@ from dataclasses import asdict, dataclass
 import chess
 import chess.engine
 import chess.pgn
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
     QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -39,6 +39,7 @@ from .theme import apply_theme
 log = logging.getLogger(__name__)
 
 STATS = 3  # the statistics' place in the stack of screens
+HISTORY = 50  # screens remembered for the mouse's Back / Forward buttons
 PARTIAL_MIN_DEPTH = 12  # shallower unfinished live lines are not worth keeping
 
 
@@ -110,6 +111,14 @@ class MainWindow(QMainWindow):
         self._apply_settings()
         self._restore_window()
         self._refresh_all()
+
+        # Back / Forward mouse buttons move through the screens visited, like a web browser. An entry is
+        # {"screen": stack index}, for a game also "game" (chess.com game), "ply" and "from_stats".
+        self._history: list[dict] = [{"screen": 0}]
+        self._history_pos = 0
+        self._navigating = False  # the screen change being recorded comes from Back / Forward
+        self.stack.currentChanged.connect(self._screen_changed)
+        QApplication.instance().installEventFilter(self)  # the buttons work wherever the mouse is
 
     def _collect_garbage(self) -> None:
         self._gc_ticks += 1
@@ -283,6 +292,84 @@ class MainWindow(QMainWindow):
             sc.activated.connect(fn)
 
         self.statusBar()
+
+    # ================================================================ back / forward
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) and \
+                event.button() in (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton):
+            window = obj.window() if isinstance(obj, QWidget) else None
+            if window is self or (window is None and QApplication.activeWindow() is self):
+                self.navigate(-1 if event.button() == Qt.MouseButton.BackButton else 1)
+                return True
+        return super().eventFilter(obj, event)
+
+    def navigate(self, step: int) -> None:
+        """Go back (-1) or forward (+1) in the history of screens."""
+        target = self._history_pos + step
+        if not 0 <= target < len(self._history):
+            return
+        self._remember_ply()
+        entry = self._history[target]
+        log.debug("Mouse %s to %s", "back" if step < 0 else "forward", self._describe(entry))
+        self._history_pos = target
+        self._navigating = True
+        screen = entry["screen"]
+        if screen == 0:
+            self.show_list()
+        elif screen == 1:
+            self.open_game(entry["game"], entry.get("ply"))
+            self._set_game_return(entry.get("from_stats", False))
+        elif screen == 2:
+            self.show_board()  # the board keeps its position while you're elsewhere
+        elif screen == STATS:
+            if self.stack.currentIndex() != STATS:
+                self._leave_boards()
+                self.stack.setCurrentIndex(STATS)
+                self._forget_variations()
+                if self.stats.all_rows:
+                    self.stats.resume()  # as it was: a list of games stays open
+                else:
+                    self.stats.open()
+                self.stats.setFocus()
+        # after _record, which the screen change queued: later changes are new steps again
+        QTimer.singleShot(0, lambda: setattr(self, "_navigating", False))
+
+    def _screen_changed(self, _index: int) -> None:
+        if not self._navigating:  # else navigate() did it, for the entry that was being left
+            self._remember_ply()
+        QTimer.singleShot(0, self._record)  # once the new screen is set up (open_game, return button)
+
+    def _remember_ply(self) -> None:
+        """The game entry being left keeps the move you were on."""
+        entry = self._history[self._history_pos]
+        if entry["screen"] == 1 and self.current is not None and self.game_info is not None \
+                and self.game_info["url"] == entry["game"]["url"]:
+            entry["ply"] = self._mainline_ply(self.current)
+
+    def _record(self) -> None:
+        screen = self.stack.currentIndex()
+        entry = {"screen": screen}
+        if screen == 1:
+            if self.game_info is None:
+                return
+            entry.update(game=self.game_info, ply=self._mainline_ply(self.current) if self.current else 0,
+                         from_stats=self._game_from_stats)
+        if self._navigating:
+            self._history[self._history_pos] = entry  # the same step, as it is now
+            return
+        here = self._history[self._history_pos]
+        if here["screen"] == screen and (screen != 1 or here["game"]["url"] == entry["game"]["url"]):
+            return
+        # a new step: what was ahead of it is forgotten, as in a browser
+        self._history = self._history[:self._history_pos + 1] + [entry]
+        self._history = self._history[-HISTORY:]
+        self._history_pos = len(self._history) - 1
+
+    @staticmethod
+    def _describe(entry: dict) -> str:
+        names = {0: "game list", 1: "game", 2: "analysis board", STATS: "stats"}
+        name = names.get(entry["screen"], str(entry["screen"]))
+        return f"{name} {entry['game']['url']} at ply {entry.get('ply')}" if entry["screen"] == 1 else name
 
     def _open_log_folder(self) -> None:
         log.info("Opening the log folder")

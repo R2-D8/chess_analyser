@@ -43,6 +43,7 @@ see "Where data is stored"), and send it along when you report a problem.
 | Home / End | first / last position |
 | F | flip the board |
 | Esc | back to the game list |
+| Mouse Back / Forward buttons | previous / next screen you visited, like a web browser (a game reopens at the move you left it on) |
 | Ctrl+B | analysis board |
 | Ctrl+T | stats |
 | Ctrl+V | import a position from a screenshot (on the analysis board) |
