@@ -89,6 +89,12 @@ class MainWindow(QMainWindow):
         self.flipped = False
         self.worker: GameAnalysisWorker | None = None
         self._old_workers: set[GameAnalysisWorker] = set()
+        # Engine results arrive faster than a long game can be redrawn: they are gathered and shown at most
+        # a few times a second, so the window stays responsive.
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(250)
+        self._refresh_timer.timeout.connect(self._refresh_all)
 
         self.engine = LiveEngine(settings)
         # one Stockfish for both screens; each request says who asked
@@ -631,7 +637,12 @@ class MainWindow(QMainWindow):
         return cached
 
     # ================================================================ refresh
+    def _refresh_soon(self) -> None:
+        if not self._refresh_timer.isActive():  # not restarted: a steady stream still shows up
+            self._refresh_timer.start()
+
     def _refresh_all(self) -> None:
+        self._refresh_timer.stop()  # done now
         self._recompute()
         self._refresh_summary()
         self._refresh_graphs()
@@ -976,7 +987,7 @@ class MainWindow(QMainWindow):
         if stored:
             self.evals[epd] = stored
         if self.game is not None:
-            self._refresh_all()
+            self._refresh_soon()
 
     def _alt_done(self, epd: str, line: dict) -> None:
         if self.db.add_alt_line(epd, line):
@@ -984,7 +995,7 @@ class MainWindow(QMainWindow):
             if stored:
                 self.evals[epd] = stored
             if self.game is not None:
-                self._refresh_all()
+                self._refresh_soon()
 
     def _analysis_progress(self, name: str, done: int, total: int) -> None:
         if self.sender() is self.worker:
@@ -1085,7 +1096,7 @@ class MainWindow(QMainWindow):
         stored = self.db.get_eval(epd)
         if stored:
             self.evals[epd] = stored
-            self._refresh_all()
+            self._refresh_soon()
 
     def _engine_failed(self, message: str) -> None:
         log.error("Engine failed: %s", message)

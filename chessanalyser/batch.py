@@ -63,7 +63,11 @@ def plan_game(boards: list[chess.Board], stored: dict, s: Settings) -> tuple[lis
         nxt = boards[i + 1] if i + 1 < len(boards) else None
         played = None
         if nxt is not None:
-            played = next((m for m in b.legal_moves if _after(b, m) == nxt.epd()), None)
+            # the boards are built by pushing the moves, so the move played is the last one of the next
+            # board; trying every legal move instead made this slow enough to freeze the window
+            played = nxt.move_stack[-1] if nxt.move_stack else None
+            if played is None or played not in b.legal_moves:
+                played = next((m for m in b.legal_moves if _after(b, m) == nxt.epd()), None)
         book = book and nxt is not None and an.in_book(nxt.epd())
         epd = b.epd()
         if epd in seen:

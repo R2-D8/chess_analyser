@@ -221,8 +221,10 @@ def clock_data(game: chess.pgn.Game) -> tuple[list[float | None], list[float | N
     last = {chess.WHITE: tc[0] if tc else None, chess.BLACK: tc[0] if tc else None}
     inc = tc[1] if tc else 0.0
     node = game
+    mover = game.board().turn  # flipped each move: node.board() replays the game every time
     while node.variations:
-        mover = node.board().turn
+        if node is not game:
+            mover = not mover
         node = node.variations[0]
         clk = node.clock()
         clocks.append(clk)
@@ -411,21 +413,29 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
     Returns wins, scores, labels, classes per ply, marks {ply: class}, accuracy per colour, counts per class
     ([white, black]) and how many positions are evaluated.
     """
-    boards = [game.board()]
-    moves = []
-    for node in game.mainline():
-        b = boards[-1].copy()  # with the moves before it, to see repetitions
-        moves.append(node.move)
-        b.push(node.move)
-        boards.append(b)
-    entries = [entry_for(b.epd()) for b in boards]
-    wins = [position_win_pct(b, e) for b, e in zip(boards, entries)]
-    scores, labels = [], ["Start"]
-    for b, e in zip(boards, entries):
-        if game_over(b):
-            scores.append(result(b))
+    # One board walks the game: copying it with its move stack at every ply is quadratic, which froze the
+    # window on long games. What needs the stack (repetitions) is worked out during the walk; the copies
+    # kept for the rest are stackless.
+    board = game.board()
+    boards, moves, entries, wins, scores, drawn = [], [], [], [], [], []
+
+    def note() -> None:
+        boards.append(board.copy(stack=False))
+        entry = entry_for(board.epd())
+        entries.append(entry)
+        wins.append(position_win_pct(board, entry))
+        if game_over(board):
+            scores.append(result(board))
         else:
-            scores.append(score_text(e[1][0]) if e and e[1] else "")
+            scores.append(score_text(entry[1][0]) if entry and entry[1] else "")
+        drawn.append(drawn_by_rule(board))
+
+    note()
+    for node in game.mainline():
+        moves.append(node.move)
+        board.push(node.move)
+        note()
+    labels = ["Start"]
     marks: dict[int, str] = {}
     classes: list[str | None] = [None]
     counts = {c: [0, 0] for c in LABEL}
@@ -438,7 +448,7 @@ def mainline_summary(game: chess.pgn.Game, entry_for, thresholds: tuple[float, f
         book = book and in_book(boards[ply].epd())
         cls = classify_full(before_board, move, wins[ply - 1], wins[ply], entries[ply - 1], entries[ply],
                             moves[ply - 2] if ply >= 2 else None, classes[-1], book, thresholds,
-                            drawn_by_rule(boards[ply]))
+                            drawn[ply])
         classes.append(cls)
         if cls:
             counts[cls][0 if before_board.turn == chess.WHITE else 1] += 1
