@@ -7,6 +7,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .chesscom import merge_month
+
 log = logging.getLogger(__name__)
 
 SCHEMA = """
@@ -81,12 +83,17 @@ class Database:
         ).fetchone()
         return (json.loads(row[0]), row[1]) if row else None
 
-    def put_month(self, username: str, ym: str, games: list[dict]) -> None:
+    def put_month(self, username: str, ym: str, games: list[dict]) -> list[dict]:
+        """Returns the games as stored (see merge_month)."""
+        stored = self.get_month(username, ym)
+        if stored:
+            games = merge_month(games, stored[0])
         with self.conn:
             self.conn.execute(
                 "INSERT OR REPLACE INTO months VALUES (?,?,?,?)",
                 (username.lower(), ym, json.dumps(games), time.time()),
             )
+        return games
 
     def cached_months(self, username: str) -> list[str]:
         rows = self.conn.execute(

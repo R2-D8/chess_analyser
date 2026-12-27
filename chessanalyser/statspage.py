@@ -93,6 +93,9 @@ class GamesLoader(QObject):
                 if not offline and not (stored and chesscom.month_is_final(ym, stored[1])):
                     try:
                         games = new = self._fetch(ym)
+                        stored = db.get_month(self.username, ym)  # the game list may have stored it meanwhile
+                        if stored:  # rows need the addresses the games are stored under
+                            games = chesscom.merge_month(new, stored[0])
                     except Exception as e:  # noqa: BLE001
                         log.warning("Could not download %s of %r: %s", ym, self.username, e)
                         missing.append(ym)

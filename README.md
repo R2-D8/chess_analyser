@@ -80,6 +80,8 @@ Right-click a variation move to delete it.
   deep-analysed in the background while the app is open. The queue is stored in the database (it survives
   restarts and reboots) and every finished position is saved, so nothing is lost when it's interrupted.
   New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front.
+  A game you just finished can be missing from chess.com's game list for up to a day or so; the app then takes it from
+  chess.com's PGN download. Until the list has it, it counts as rated, as the PGN doesn't say.
   The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own. If Stockfish fails,
   it stops and the panel says why; Resume, changing the settings or restarting the app tries again.
 - Move badges, chess.com style (default): Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy,

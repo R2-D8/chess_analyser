@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from . import analysis as an
-from .chesscom import DRAW_HOW, WIN_HOW, opening_name, result_for
+from .chesscom import DRAW_HOW, TCN, WIN_HOW, opening_name, result_for
 
 CLASSES = ("bullet", "blitz", "rapid", "daily")  # chess.com's time classes
 OUTCOMES = ("win", "draw", "loss")
@@ -72,7 +72,6 @@ class GameRow:
 
 # --- reading chess.com's game objects -----------------------------------------------
 
-_TCN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?{~}(^)[_]@#$,./&-*++="
 _START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 NEVER = 10_000
 
@@ -94,7 +93,7 @@ def game_phases(tcn: str) -> tuple[int, int]:
                 f += 1
     middle = NEVER
     for i in range(0, len(tcn) - 1, 2):
-        a, b = _TCN.index(tcn[i]), _TCN.index(tcn[i + 1])
+        a, b = TCN.index(tcn[i]), TCN.index(tcn[i + 1])
         if a > 63:
             break  # a dropped piece: not normal chess
         piece, promoted = squares[a], ""

@@ -271,7 +271,7 @@ class GameListPanel(QWidget):
         user = self.username
 
         def done(games: list[dict]) -> None:
-            self.db.put_month(user, ym, games)
+            games = self.db.put_month(user, ym, games)
             self._add_month(ym, games)
             self._next()
 
@@ -321,7 +321,7 @@ class GameListPanel(QWidget):
         self.status.setText("Checking for new games…")
 
         def done(games: list[dict]) -> None:
-            self.db.put_month(user, ym, games)
+            games = self.db.put_month(user, ym, games)
             if ym not in self.loaded:
                 self.loaded.append(ym)
             fresh = sorted((g for g in games if g["url"] not in self.games and g.get("rules") == "chess"
@@ -331,6 +331,12 @@ class GameListPanel(QWidget):
                 self.games[g["url"]] = g
                 if self._shown(g):
                     self.tree.insertItem(0, self._make_item(g))
+            # games first taken from the PGN download: the list has their full record now
+            complete = [g for g in games if not g.get("from_pgn") and self.games.get(g["url"], {}).get("from_pgn")]
+            if complete:
+                log.info("Full record arrived for %s", [g["url"] for g in complete])
+                self.games.update((g["url"], g) for g in complete)
+                self._fill_tree()  # one may turn out to be unrated, which can be filtered out
             self._update_status()
             self._check_new()
 
@@ -417,12 +423,15 @@ class GameListPanel(QWidget):
         settings = QSettings(APP_ID, "window")
         settings.setValue("show_rated", "true" if self.filters[True].isChecked() else "false")
         settings.setValue("show_unrated", "true" if self.filters[False].isChecked() else "false")
+        self._fill_tree()
+        if self.loaded and not self._tasks:  # otherwise it says what is loading
+            self._update_status()
+
+    def _fill_tree(self) -> None:
         self.tree.clear()
         for g in sorted(self.games.values(), key=lambda g: g.get("end_time", 0), reverse=True):
             if self._shown(g):
                 self.tree.addItem(self._make_item(g))
-        if self.loaded and not self._tasks:  # otherwise it says what is loading
-            self._update_status()
 
     def _make_item(self, g: dict) -> QListWidgetItem:
         item = QListWidgetItem()
