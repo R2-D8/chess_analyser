@@ -104,6 +104,8 @@ def game_phases(tcn: str) -> tuple[int, int]:
                 promoted = promoted.upper()
         if piece in ("P", "p") and (a - b) % 8 and not squares[b]:
             squares[b + (-8 if piece == "P" else 8)] = ""  # en passant
+        if piece in ("K", "k") and squares[b] == ("R" if piece == "K" else "r"):
+            b = a + (2 if b > a else -2)  # some games have castling as "king takes own rook"
         if piece in ("K", "k") and a % 8 == 4 and abs(a - b) == 2:  # castling: the rook too
             rook, to = (b + 1, b - 1) if b > a else (b - 2, b + 1)
             squares[to], squares[rook] = squares[rook], ""
