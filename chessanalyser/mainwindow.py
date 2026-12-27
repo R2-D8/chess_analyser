@@ -34,7 +34,7 @@ from .sandbox import OWNER as BOARD_OWNER, AnalysisBoardPage
 from .settings_dialog import SettingsDialog
 from .sounds import Sounds
 from .statspage import StatsPage
-from .theme import apply_theme
+from .theme import apply_theme, hint_color
 
 log = logging.getLogger(__name__)
 
@@ -557,7 +557,7 @@ class MainWindow(QMainWindow):
         if ply is not None and 0 <= ply < len(self.mainline):
             self.current = self.mainline[ply]
         self.game_title.setText(game_header(g, game).replace("<br>", " &nbsp;·&nbsp; ", 1).split("<br>")[0]
-                                + f" &nbsp;·&nbsp; <span style='color:gray'>{time_label(g)}</span>")
+                                + f" &nbsp;·&nbsp; <span style='color:{hint_color()}'>{time_label(g)}</span>")
         self._rebuild_tree()
         self._game_epds = {i.epd for i in self.info.values()}
         epds = list(self._game_epds)

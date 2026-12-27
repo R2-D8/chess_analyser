@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from .analysis import COLOR, format_clock
+from .theme import side_colors
 
 
 class _PlyGraph(QWidget):
@@ -83,7 +84,7 @@ class EvalGraph(_PlyGraph):
         paint_eval(p, QRectF(self.rect()), self.wins, self.marks)
         self._cursor(p)
         if not self.count or all(w is None for w in self.wins):
-            p.setPen(QColor("#bbbbbb"))
+            p.setPen(side_colors(self.palette())[2])
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No analysis yet")
         p.end()
 
@@ -91,7 +92,8 @@ class EvalGraph(_PlyGraph):
 def paint_eval(p: QPainter, rect: QRectF, wins: list[float | None], marks: dict[int, str],
                dot: float = 4.0) -> None:
     """Draw an eval graph (White's win chance per ply) into rect. Shared by the big and mini graphs."""
-    p.fillRect(rect, QColor("#3a3835"))
+    dark, _mid, light = side_colors()
+    p.fillRect(rect, dark)
     n = max(1, len(wins) - 1)
 
     def x(i: int) -> float:
@@ -110,7 +112,7 @@ def paint_eval(p: QPainter, rect: QRectF, wins: list[float | None], marks: dict[
         path.lineTo(QPointF(x(len(wins) - 1), rect.bottom()))
         path.closeSubpath()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#e8e6e3"))
+        p.setBrush(light)
         p.drawPath(path)
         for ply, cls in marks.items():
             w = wins[ply] if ply < len(wins) else None
@@ -145,7 +147,8 @@ class TimeGraph(_PlyGraph):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor("#3a3835"))
+        dark, grey, light = side_colors(self.palette())
+        p.fillRect(self.rect(), dark)
         mid = self.height() / 2
         values = [s for s in self.spent if s is not None]
         if values and self.count:
@@ -159,9 +162,9 @@ class TimeGraph(_PlyGraph):
                 x = self._x(ply) - bar_w / 2
                 white = ply % 2 == 1
                 rect = QRectF(x, mid - h, bar_w, h) if white else QRectF(x, mid, bar_w, h)
-                p.fillRect(rect, QColor("#e8e6e3") if white else QColor("#8a8784"))
+                p.fillRect(rect, light if white else grey)
         else:
-            p.setPen(QColor("#bbbbbb"))
+            p.setPen(light)
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No clock data")
         p.setPen(QPen(QColor(128, 128, 128, 160), 1))
         p.drawLine(QPointF(0, mid), QPointF(self.width(), mid))

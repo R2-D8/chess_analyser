@@ -728,7 +728,7 @@ class QueuePanel(QWidget):
                       "the active account's queue runs, and only the main account's new games are "
                       "added (at the front) automatically. Progress is saved after every position.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: gray; font-size: 90%;")
+        hint.setStyleSheet("color: palette(placeholder-text); font-size: 90%;")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 0, 0, 0)

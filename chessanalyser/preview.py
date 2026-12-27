@@ -9,6 +9,7 @@ import chess.pgn
 from . import analysis as an
 from .chesscom import opening_name, time_label
 from .db import Database
+from .theme import hint_color
 
 
 def player_name(g: dict, side: str) -> str:
@@ -37,7 +38,7 @@ def game_header(g: dict, game: chess.pgn.Game) -> str:
     term = game.headers.get("Termination", "")
     return (f"<b>{player_name(g, 'white')}</b> vs <b>{player_name(g, 'black')}</b><br>"
             f"{result} · {term}<br>"
-            f"<span style='color:gray'>{when} · {time_label(g)} · {opening_name(g)}</span>")
+            f"<span style='color:{hint_color()}'>{when} · {time_label(g)} · {opening_name(g)}</span>")
 
 
 def stored_summary(db: Database, g: dict, thresholds: tuple[float, float, float]) -> dict | None:

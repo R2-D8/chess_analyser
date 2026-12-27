@@ -7,11 +7,12 @@ from __future__ import annotations
 import chess
 import chess.pgn
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette
 from PySide6.QtWidgets import QMenu, QScrollArea, QWidget
 
 from .analysis import format_spent
 from .badges import paint_badge
+from .theme import side_colors
 
 ROW_H = 28
 NUM_W = 38
@@ -303,6 +304,9 @@ class MoveList(QScrollArea):
         label_w = 38
         bar_max = TIME_W - label_w - PAD - 4
         p.setFont(self.small_font)
+        dark, _mid, light = side_colors()
+        if light.lightness() - self.palette().color(QPalette.ColorRole.Base).lightness() < 25:
+            light = light.darker(112)  # stays visible on a light list
         for i, key in enumerate(("w", "b")):
             cell = item[key]
             if cell is None or cell["spent"] is None:
@@ -313,7 +317,7 @@ class MoveList(QScrollArea):
             length = max(2.0, bar_max * spent / max(self.max_spent, 0.1))
             bar = QRectF(left + 4 + bar_max - length, y + 1, length, h - 2)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#d9d9d9") if key == "w" else QColor("#5b5955"))
+            p.setBrush(light if key == "w" else dark)
             p.drawRoundedRect(bar, 2, 2)
             p.setPen(dim)
             p.drawText(QRectF(left + 4 + bar_max + 3, y - 1, label_w, h + 2),

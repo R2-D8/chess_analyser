@@ -63,8 +63,6 @@ ANIMATIONS = {"off": 0, "fast": 100, "normal": 180, "slow": 350}  # ms for a pie
 SOUND_SETS = {"off": "Off", "wood": "Wood", "sfx": "Effects", "piano": "Piano", "nes": "8-bit",
               "futuristic": "Futuristic", "lisp": "Lisp"}  # data/sounds
 
-APP_THEMES = ("system", "light", "dark")
-
 # Most engine lines (arrows) per position. Game analysis stores only the best line;
 # extra lines are computed live when shown, then stored.
 MULTIPV = 3
@@ -121,7 +119,7 @@ class Settings:
     image_badge: bool = True
     image_eval_bar: bool = False
     image_eval_number: bool = True  # only with the bar
-    app_theme: str = "system"
+    app_theme: str = "system"  # theme.APP_THEMES
     # "chesscom": all badges (Brilliant … Blunder); "lichess": only inaccuracy/mistake/blunder
     classification_style: str = "chesscom"
     # Classification thresholds: drop in win chance (percentage points, mover's view)

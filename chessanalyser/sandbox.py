@@ -156,7 +156,7 @@ class _EditPanel(QWidget):
         help_ = QLabel("Pick a piece, then click squares to place it (click it again to remove it). "
                        "Drag pieces to move them; drag off the board or right-click to remove.")
         help_.setWordWrap(True)
-        help_.setStyleSheet("color: gray;")
+        help_.setStyleSheet("color: palette(placeholder-text);")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

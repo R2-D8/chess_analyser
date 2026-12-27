@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 
 from .board import DRAW_ARROWS, BoardWidget
 from .boardimage import board_image, default_folder
-from .config import ANIMATIONS, APP_THEMES, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, SOUND_SETS, Settings
+from .config import ANIMATIONS, BOARD_IMAGES, BOARD_THEMES, MULTIPV, PIECE_SETS, SOUND_SETS, Settings
 from .engine import start_engine
 from .sounds import Sounds
+from .theme import APP_THEMES, SEPARATE_AFTER
 
 log = logging.getLogger(__name__)
 
@@ -205,7 +206,9 @@ class SettingsDialog(QDialog):
         self.sound_set = self._combo(SOUND_SETS, s.sounds)
         self.sound_set.activated.connect(self._test_sound)
         form.addRow("Move sounds", self.sound_set)
-        self.app_theme = self._combo({t: t.capitalize() for t in APP_THEMES}, s.app_theme)
+        self.app_theme = self._combo(APP_THEMES, s.app_theme)
+        for after in reversed(SEPARATE_AFTER):  # light schemes, then dark ones
+            self.app_theme.insertSeparator(self.app_theme.findData(after) + 1)
         form.addRow("App theme", self.app_theme)
         self.eval_bar = QCheckBox("Show evaluation bar")
         self.eval_bar.setChecked(s.show_eval_bar)

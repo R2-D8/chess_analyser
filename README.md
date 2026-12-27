@@ -126,6 +126,10 @@ Right-click a variation move to delete it.
 - Settings (File → Settings, Ctrl+,): accounts, Stockfish path/threads/hash, analysis depth or time,
   live depth, board, pieces, animation, sounds, arrows and colours, eval bar, coordinates, app theme,
   classification thresholds.
+- App theme (Settings → Board): System (follows the desktop theme), Light, or a colour scheme. Light ones: Soft
+  light (off-white, less glare), Solarized light. Dark ones: Dim (mid-grey), Dark, Midnight, Black, Nord,
+  Solarized dark, Forest, Sepia. Each has its own accent colour; the eval and time graphs and the move list's time
+  bars are tinted to match. Applies at once when you press OK.
 
 ## Where data is stored
 

@@ -26,6 +26,7 @@ from .charts import CLASS_COLOR, BarRow, Column, ColumnChart, LineChart, RowsCha
 from .db import Database, ReadOnlyDatabase
 from .gamelist import RESULT_COLOR
 from .preview import stored_summary
+from .theme import hint_color
 
 log = logging.getLogger(__name__)
 
@@ -644,7 +645,7 @@ class StatsPage(QWidget):
     def _fill_ratings(self) -> None:
         stats, now = self.profile.get("stats", {}), time.time()
         heads = ["", "Now", "7 days", "30 days", "90 days", "Best", "Games", "Won", "Drawn", "Lost"]
-        lines = ["".join(f"<td align='{'right' if h else 'left'}'><span style='color:gray'>{h}</span></td>"
+        lines = ["".join(f"<td align='{'right' if h else 'left'}'><span style='color:{hint_color()}'>{h}</span></td>"
                          for h in heads)]
         for c in st.CLASSES:
             info = stats.get(f"chess_{c}")
@@ -658,7 +659,7 @@ class StatsPage(QWidget):
                 colour = RESULT_COLOR["win" if change and change > 0 else "loss" if change else "draw"]
                 arrow = "▲ " if change and change > 0 else "▼ " if change else ""
                 cells.append("—" if change is None else f"<span style='color:{colour}'>{arrow}</span>{change:+d}")
-            cells.append(f"{best['rating']} <span style='color:gray'>({_day(best.get('date', 0))})</span>"
+            cells.append(f"{best['rating']} <span style='color:{hint_color()}'>({_day(best.get('date', 0))})</span>"
                          if "rating" in best else "—")
             cells += [f"{v:,}" for v in (w + d + lost, w, d, lost)]
             lines.append(f"<td>{c.capitalize()}</td>" + "".join(f"<td align='right'>{v}</td>" for v in cells))

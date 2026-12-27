@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLabel
 
 from . import analysis as an
 from .board import BoardPopup, BoardWidget
+from .theme import hint_color
 
 
 def engine_arrows(board: chess.Board, lines: list[dict], count: int) -> list[tuple[int, int, float]]:
@@ -72,7 +73,8 @@ class EngineLines(QLabel):
     def show_lines(self, board: chess.Board, lines: list[dict], header: str) -> None:
         self._positions.clear()
         text_color = self.palette().text().color().name()
-        html = [f"<span style='color:gray'>{header} · hover a move to see the position, click to go there</span>"]
+        html = [f"<span style='color:{hint_color()}'>{header} · hover a move to see the position, "
+                "click to go there</span>"]
         for i, line in enumerate(lines):
             b = board.copy(stack=False)
             parts, path = [], []
