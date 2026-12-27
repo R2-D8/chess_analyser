@@ -13,8 +13,8 @@ import chess.pgn
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QMessageBox, QPushButton, QRadioButton, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMenu, QMessageBox, QPushButton, QRadioButton, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import analysis as an
@@ -51,6 +51,17 @@ def position_problems(board: chess.Board) -> list[str]:
     return out
 
 
+def en_passant_squares(board: chess.Board) -> list[chess.Square]:
+    """Squares where the side to move could take en passant, if the pawn had just moved two squares."""
+    board = board.copy(stack=False)
+    out = []
+    for sq in chess.SquareSet(chess.BB_RANK_6 if board.turn == chess.WHITE else chess.BB_RANK_3):
+        board.ep_square = sq
+        if not board.status() & chess.STATUS_INVALID_EP_SQUARE and board.has_legal_en_passant():
+            out.append(sq)
+    return out
+
+
 @dataclass
 class _Info:
     board: chess.Board
@@ -59,9 +70,9 @@ class _Info:
 
 
 class _EditPanel(QWidget):
-    """Piece palette, side to move, castling rights, start/clear, FEN."""
+    """Piece palette, side to move, castling and en passant rights, start/clear, FEN."""
 
-    changed = Signal()  # side to move / castling changed
+    changed = Signal()  # side to move / castling / en passant changed
 
     def __init__(self, page: "AnalysisBoardPage"):
         super().__init__()
@@ -112,6 +123,16 @@ class _EditPanel(QWidget):
             self.castle[key].toggled.connect(lambda _on: self.changed.emit())
             castle.addWidget(self.castle[key], i // 2, i % 2)
 
+        self.ep = QComboBox()
+        self.ep.setToolTip("The square a pawn can take en passant on. Lists the captures possible in this position,\n"
+                           "for the side to move.")
+        self.ep.currentIndexChanged.connect(lambda _i: self.changed.emit())
+        self._offer_ep([], None)
+        ep = QHBoxLayout()
+        ep.addWidget(QLabel("En passant"))
+        ep.addWidget(self.ep)
+        ep.addStretch(1)
+
         start = QPushButton("Start position")
         start.clicked.connect(lambda: page.set_edit_board(chess.Board()))
         clear = QPushButton("Clear board")
@@ -145,6 +166,7 @@ class _EditPanel(QWidget):
         layout.addSpacing(6)
         layout.addLayout(side)
         layout.addLayout(castle)
+        layout.addLayout(ep)
         layout.addLayout(buttons)
         layout.addWidget(QLabel("FEN"))
         layout.addWidget(self.fen)
@@ -169,8 +191,19 @@ class _EditPanel(QWidget):
             return
         self.page.set_edit_board(board)
 
+    def _offer_ep(self, squares: list[chess.Square], selected: chess.Square | None) -> None:
+        """List these en passant squares; `selected` falls back to none if it isn't one of them."""
+        self.ep.blockSignals(True)
+        self.ep.clear()
+        self.ep.addItem("None", None)
+        for sq in squares:
+            self.ep.addItem(chess.square_name(sq), sq)
+        self.ep.setCurrentIndex(squares.index(selected) + 1 if selected in squares else 0)
+        self.ep.setEnabled(bool(squares))
+        self.ep.blockSignals(False)
+
     def load(self, board: chess.Board) -> None:
-        """Show side to move and castling rights of `board` (signals blocked)."""
+        """Show side to move, castling and en passant rights of `board` (signals blocked)."""
         widgets = [self.white, self.black, *self.castle.values()]
         for w in widgets:
             w.blockSignals(True)
@@ -180,11 +213,13 @@ class _EditPanel(QWidget):
             box.setChecked(key in fen_castling)
         for w in widgets:
             w.blockSignals(False)
+        self._offer_ep(en_passant_squares(board), board.ep_square)
 
     def apply_to(self, board: chess.Board) -> None:
-        """Set side to move and castling rights on `board` (castling only where possible)."""
+        """Set side to move, castling and en passant rights on `board` (only the rights that are possible)."""
         board.turn = chess.WHITE if self.white.isChecked() else chess.BLACK
-        board.ep_square = None
+        self._offer_ep(en_passant_squares(board), self.ep.currentData())
+        board.ep_square = self.ep.currentData()
         rights = "".join(k for k, box in self.castle.items() if box.isChecked())
         board.set_castling_fen(rights or "-")
         board.castling_rights = board.clean_castling_rights()
@@ -578,7 +613,7 @@ class AnalysisBoardPage(QWidget):
         self.board_area.show_material(self.board.board, self.flipped)
 
     def _board_edited(self, _board: chess.Board) -> None:
-        self.edit_panel.apply_to(self.board.board)  # castling rights may no longer be possible
+        self.edit_panel.apply_to(self.board.board)  # castling / en passant may no longer be possible
         self.edit_panel.show_state(self.board.board)
         self.board_area.show_material(self.board.board, self.flipped)
 

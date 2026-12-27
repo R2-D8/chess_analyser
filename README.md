@@ -92,7 +92,7 @@ Right-click a variation move to delete it.
   even if the engine (which doesn't know the moves before) calls it the best move.
 - Analysis board (button on the game list, "Analysis board" on a game, or File → Analysis board / Ctrl+B):
   free analysis from the start position, a game position, or a position you set up with "Edit position"
-  (piece palette, side to move, castling, FEN). Moves form a variation tree. The live engine thinks to the
+  (piece palette, side to move, castling, en passant, FEN). Moves form a variation tree. The live engine thinks to the
   live depth; results are cached in memory only, never stored in the database.
 - Import from image (analysis board → "Import image", or Ctrl+V): reads a position from a screenshot of a
   digital board, cropped or the whole window, from either side. No neural network: board grid detection,
