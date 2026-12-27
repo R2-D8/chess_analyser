@@ -271,11 +271,17 @@ def _balance(board: chess.Board, color: chess.Color) -> int:
     return total
 
 
+# The engine's line must show the material still given up after this many of the opponent's moves: a
+# trade where it comes back a few moves later (15. Qe3 Nxg2 16. Qxg5 Bxg5 17. Rhg1 ... Rxg5) is no sacrifice.
+SACRIFICE_REPLIES = 4
+
+
 def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bool:
     """Does the move give up material (at least 2 pawns' worth)?
 
     Either the moved piece is left en prise (something cheaper can take it, or it's undefended), or
-    the engine's main line after the move shows the mover still down material two plies later.
+    the engine's main line after the move shows the mover still down material after each of the
+    opponent's next SACRIFICE_REPLIES moves (or until the line ends).
     """
     mover = parent_board.turn
     board = parent_board.copy(stack=False)
@@ -298,12 +304,12 @@ def is_sacrifice(parent_board: chess.Board, move: chess.Move, after_entry) -> bo
     if after_entry and after_entry[1]:
         b = board.copy(stack=False)
         levels = []
-        for i, uci in enumerate(after_entry[1][0]["pv"][:3]):
+        for i, uci in enumerate(after_entry[1][0]["pv"][:2 * SACRIFICE_REPLIES - 1]):
             mv = chess.Move.from_uci(uci)
             if mv not in b.legal_moves:
                 break
             b.push(mv)
-            if i in (0, 2):  # after the opponent's reply, and after their next move
+            if i % 2 == 0:  # after each of the opponent's moves
                 levels.append(_balance(b, mover) - base)
         if levels and max(levels) <= -2:
             return True

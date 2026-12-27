@@ -85,7 +85,8 @@ Right-click a variation move to delete it.
 - Move badges, chess.com style (default): Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy,
   Mistake, Miss, Blunder, in chess.com-like colours. Graphs mark only mistakes, misses, blunders, greats and
   brilliants. Chess.com's exact rules aren't public, so these are approximations (documented in
-  `analysis.classify_full`). Book = positions from Lichess's CC0 opening list (`chessanalyser/data/book.txt`).
+  `analysis.classify_full`). Brilliant needs a sacrifice: a piece left where it can be won, or
+  material that the engine's line shows still given up after the opponent's next 4 moves. Book = positions from Lichess's CC0 opening list (`chessanalyser/data/book.txt`).
   Settings → Classification switches back to Lichess style (inaccuracy / mistake / blunder only).
 - Accuracy uses the Lichess formula.
 - A third repetition or the 50-move rule counts as a draw, as on chess.com: repeating in a won position is a blunder,
