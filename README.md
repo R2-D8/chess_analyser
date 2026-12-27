@@ -62,8 +62,11 @@ Right-click a variation move to delete it.
   kept (from depth 12) and shown next time, while the engine continues to the full depth.
 - Multiple chess.com accounts: switch with the drop-down above the game list ("Add account…" adds one);
   manage them (add, remove, make main) in Settings → Account. Each account keeps its cached games,
-  analysis and its own batch queue; removing an account deletes no data. Only the active
-  account's queue runs, and only the main account's new games are queued automatically.
+  analysis and its own batch queue; removing an account deletes no data. The active
+  account's queue runs first; when it is empty, the other accounts' queues follow (main account first, then in the
+  order of the settings). Adding games to the active account, or switching to an account with queued games,
+  interrupts another account's game, which later resumes where it stopped. A removed account's queue waits until you
+  add the account back. Only the main account's new games are queued automatically.
 - Stats (button on the game list, or Ctrl+T) of the active account, with filters for time control, rated/unrated and
   period. Click a bar, number or opening to list its games, and a game to open it:
   - Overview: ratings, records and puzzles from chess.com, rating over time, streaks, best win, games per month.

@@ -103,7 +103,8 @@ class SettingsDialog(QDialog):
         form.addRow(_note(
             "Switch account with the drop-down above the game list. Each account keeps its games, "
             "analysis and batch queue; removing an account here keeps them too, so "
-            "adding it back restores everything. Only the main account's new games are queued "
+            "adding it back restores everything. The active account's queue runs first, then the others' in "
+            "this order. Only the main account's new games are queued "
             "automatically. Games are read from chess.com's public API; no password needed."))
         self.refresh_min = QSpinBox()
         self.refresh_min.setRange(0, 240)

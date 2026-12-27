@@ -182,6 +182,9 @@ class Database:
                                  (account.lower(),)).fetchall()
         return [json.loads(r[0]) for r in rows]
 
+    def queue_count(self, account: str) -> int:
+        return self.conn.execute("SELECT COUNT(*) FROM queue WHERE account=?", (account.lower(),)).fetchone()[0]
+
     def queue_add(self, account: str, games: list[dict], front: bool = False) -> None:
         """Add games (already queued ones are moved). Front: in the given order, before everything."""
         acc = account.lower()

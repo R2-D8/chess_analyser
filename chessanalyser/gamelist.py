@@ -733,8 +733,8 @@ class QueuePanel(QWidget):
         row2.addWidget(remove_btn)
         row2.addWidget(clear_btn)
 
-        hint = QLabel("Tick games in the list to queue them. Each account has its own queue; only "
-                      "the active account's queue runs, and only the main account's new games are "
+        hint = QLabel("Tick games in the list to queue them. Each account has its own queue: "
+                      "the active account's runs first, then the others'. Only the main account's new games are "
                       "added (at the front) automatically. Progress is saved after every position.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(placeholder-text); font-size: 90%;")
@@ -768,13 +768,15 @@ class QueuePanel(QWidget):
         self.title.setText(f"Batch analysis queue: {batch.account}" if batch.account
                            else "Batch analysis queue")
         status = batch.status()
-        current = next((g for g in batch.queue if g["url"] == batch.current_url), None)
+        current = batch.current_game
         if current is not None:
-            colour, _ = chesscom.result_for(current, self.panel.username) if self.panel.username \
+            colour, _ = chesscom.result_for(current, batch.current_account) if batch.current_account \
                 else ("white", "")
             opp = current["black"] if colour == "white" else current["white"]
             status += f": vs {opp['username']}"
-        self.status.setText(f"{status} · {len(batch.queue)} queued")
+        elsewhere = batch.waiting_elsewhere()
+        self.status.setText(f"{status} · {len(batch.queue)} queued"
+                            + (f" · {elsewhere} in other accounts" if elsewhere else ""))
         done, total = batch.progress
         self.progress.setVisible(batch.current_url is not None)
         self.progress.setMaximum(max(1, total))

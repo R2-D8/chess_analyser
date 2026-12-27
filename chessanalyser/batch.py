@@ -1,7 +1,9 @@
 """Batch analysis queue: deep-analyses queued games one by one, in the background.
 
 - The queue is stored in the database, so it survives restarts and reboots.
-- Each account has its own queue; only the active account's queue runs.
+- Each account has its own queue. The active account's queue runs first; once it is empty, the other
+  accounts' queues run one after the other, in the order of the settings (main account first). A game added
+  to the active account interrupts another account's game.
 - Every analysed position is stored as soon as it is done, so an interrupted game
   (pause, preemption by a newer game, app closed) resumes where it stopped.
 - Pauses while "Analyse game" runs or the live engine thinks (resumes by itself),
@@ -124,6 +126,8 @@ class BatchManager(QObject):
         self.error = ""  # why the batch stopped (ERROR pause)
         self.worker: GameAnalysisWorker | None = None
         self.current_url: str | None = None
+        self.current_game: dict | None = None
+        self.current_account = ""  # whose queue that game is in: not always the active account's
         self.progress = (0, 0)  # positions done, total (for the current game)
         self._stopping: set[GameAnalysisWorker] = set()
         self._closed = False  # set on shutdown: never start a new worker after that
@@ -142,6 +146,17 @@ class BatchManager(QObject):
     def contains(self, url: str) -> bool:
         return any(g["url"] == url for g in self.queue)
 
+    def other_accounts(self) -> list[str]:
+        """In the order their queues run. The queue of an account removed from the settings is kept, but waits."""
+        return [a for a in self.settings.accounts if a.lower() != self.account.lower()]
+
+    def waiting_elsewhere(self) -> int:
+        """Games in the other accounts' queues."""
+        return sum(self.db.queue_count(a) for a in self.other_accounts())
+
+    def runs_other_account(self) -> bool:
+        return self.worker is not None and self.current_account.lower() != self.account.lower()
+
     def add(self, games: list[dict], front: bool = False) -> None:
         if not games:
             return
@@ -150,7 +165,10 @@ class BatchManager(QObject):
         log.info("Queued %d game(s)%s for %r, %d in the queue", len(games), " at the front" if front else "",
                  self.account, len(self.queue))
         log.debug("Queued: %s", [g["url"] for g in games])
-        if front and self.worker is not None and self.queue and self.queue[0]["url"] != self.current_url:
+        if self.runs_other_account():
+            log.info("%r has games again: interrupting %r's queue", self.account, self.current_account)
+            self._stop_worker()
+        elif front and self.worker is not None and self.queue and self.queue[0]["url"] != self.current_url:
             log.info("A game went to the front: switching to it")
             self._stop_worker()  # newest first: switch now (partial results are already stored)
         self.changed.emit()
@@ -160,7 +178,7 @@ class BatchManager(QObject):
         self.db.queue_remove(self.account, urls)
         self.queue = self.db.queue_list(self.account)
         log.info("Removed %d game(s) from the queue, %d left", len(urls), len(self.queue))
-        if self.current_url in urls:
+        if self.current_url in urls and not self.runs_other_account():
             self._stop_worker()
         self.changed.emit()
         self._schedule()
@@ -173,18 +191,21 @@ class BatchManager(QObject):
         log.info("Queue of %r cleared", self.account)
         self.db.queue_clear(self.account)
         self.queue = []
-        self._stop_worker()
+        if not self.runs_other_account():
+            self._stop_worker()
         self.changed.emit()
+        self._schedule()  # the other accounts' turn
 
     def set_account(self, account: str) -> None:
-        """Switch to another account's queue. The other queue keeps its games, and its
-        current game resumes where it stopped (finished positions are already stored)."""
+        """Make another account's queue go first. If it has games, a game of another account is interrupted,
+        and resumes where it stopped when its turn comes (finished positions are already stored)."""
         if account.lower() == self.account.lower():
             self.account = account
             return
-        self._stop_worker()
         self.account = account
         self.queue = self.db.queue_list(account)
+        if self.queue and self.runs_other_account():
+            self._stop_worker()
         log.info("Batch switched to %r's queue: %d game(s)", account, len(self.queue))
         self.changed.emit()
         self._schedule()
@@ -231,7 +252,7 @@ class BatchManager(QObject):
         self._schedule()
 
     def status(self) -> str:
-        if not self.queue:
+        if not self.queue and not self.waiting_elsewhere():
             return "Queue empty"
         if ERROR in self.paused:
             return f"Stopped after an error: {self.error.rstrip('.')}. Press Resume to try again"
@@ -242,7 +263,7 @@ class BatchManager(QObject):
         if LIVE in self.paused:
             return "Paused while the live engine thinks"
         if self.worker is not None:
-            return "Analysing"
+            return f"Analysing {self.current_account}'s queue" if self.runs_other_account() else "Analysing"
         return "Waiting…"
 
     # ------------------------------------------------------------------ running
@@ -252,8 +273,12 @@ class BatchManager(QObject):
             self.worker.cancel()
             self._stopping.add(self.worker)
             self.worker = None
-            self.current_url = None
+            self._forget_current()
             self.progress = (0, 0)
+
+    def _forget_current(self) -> None:
+        self.current_url = self.current_game = None
+        self.current_account = ""
 
     def _schedule(self) -> None:
         if self._closed or self.worker is not None or self.paused or self._stopping:
@@ -263,22 +288,20 @@ class BatchManager(QObject):
                       f"paused for {', '.join(sorted(self.paused))}" if self.paused else
                       f"waiting for {len(self._stopping)} worker(s) to stop")
             return
-        s = self.settings
-        while self.queue:
-            g = self.queue[0]
-            boards = game_boards(g)
-            stored = self.db.get_evals([b.epd() for b in boards])
-            items, _quick = plan_game(boards, stored, s)
-            if not items:  # already done (e.g. analysed manually)
-                log.info("%s is already analysed", g["url"])
-                self._finish_game(g["url"])
-                continue
-            self._start(g, items, sum(not b.is_game_over() for b in boards))
-            return
-        log.debug("Batch queue of %r is empty", self.account)
+        for account in [self.account, *self.other_accounts()]:
+            for g in self.db.queue_list(account):
+                boards = game_boards(g)
+                stored = self.db.get_evals([b.epd() for b in boards])
+                items, _quick = plan_game(boards, stored, self.settings)
+                if items:
+                    self._start(account, g, items, sum(not b.is_game_over() for b in boards))
+                    return
+                log.info("%s is already analysed", g["url"])  # e.g. manually
+                self._finish_game(account, g["url"])
+        log.debug("Batch queues are empty")
         self.changed.emit()
 
-    def _start(self, g: dict, items: list[dict], total: int) -> None:
+    def _start(self, account: str, g: dict, items: list[dict], total: int) -> None:
         url = g["url"]
         worker = GameAnalysisWorker(self.settings, [("Batch", deep_limit(self.settings), items)], multipv=1,
                                     alt_limit=alt_limit(self.settings),
@@ -286,8 +309,8 @@ class BatchManager(QObject):
         done_before = max(0, total - len(items))
         state = {"failed": ""}
         started = time.monotonic()
-        log.info("Batch: analysing %s (%d of %d positions still to do, %d in the queue)", url, len(items),
-                 total, len(self.queue))
+        log.info("Batch: analysing %s (%d of %d positions still to do, %d in the queue of %r)", url, len(items),
+                 total, self.db.queue_count(account), account)
 
         def stored(epd: str, depth: int, lines: list) -> None:
             if self.db.put_eval(epd, depth, lines):
@@ -308,12 +331,12 @@ class BatchManager(QObject):
             self._stopping.discard(worker)
             if worker is self.worker:
                 self.worker = None
-                self.current_url = None
+                self._forget_current()
                 if state["failed"]:
                     self.pause(ERROR, state["failed"])  # don't loop on a broken engine
                     return
                 log.info("Batch: finished %s in %.0f s", url, time.monotonic() - started)
-                self._finish_game(url)
+                self._finish_game(account, url)
             else:
                 log.debug("Stopped batch worker for %s ended after %.0f s", url, time.monotonic() - started)
             self._schedule()
@@ -325,15 +348,16 @@ class BatchManager(QObject):
         worker.failed.connect(failed)
         worker.finished.connect(finished)
         self.worker = worker
-        self.current_url = url
+        self.current_url, self.current_game, self.current_account = url, g, account
         self.progress = (done_before, total)
         worker.start()
         self.changed.emit()
 
-    def _finish_game(self, url: str) -> None:
+    def _finish_game(self, account: str, url: str) -> None:
         self.db.set_analysed(url, describe(self.settings))
-        self.db.queue_remove(self.account, [url])
-        self.queue = [g for g in self.queue if g["url"] != url]
+        self.db.queue_remove(account, [url])
+        if account.lower() == self.account.lower():
+            self.queue = [g for g in self.queue if g["url"] != url]
         self.game_done.emit(url)
         self.changed.emit()
 
