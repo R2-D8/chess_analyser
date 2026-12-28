@@ -76,12 +76,13 @@ def default_stockfish() -> str:
 
 @dataclass
 class Settings:
-    # Accounts: chess.com usernames; the first is the main account (only its new games are
-    # queued automatically). username is the active one, whose games the list shows.
+    # Accounts: chess.com usernames; the first is the main account (its queue goes first among the
+    # accounts that aren't active). username is the active one, whose games the list shows.
     accounts: list[str] = field(default_factory=list)
     username: str = ""
     auto_refresh_min: int = 10  # check chess.com for new games every N minutes (0 = off)
-    auto_queue_new: bool = True  # put new games at the front of the batch queue
+    # accounts whose new games go to the front of their batch queue, also while another account is active
+    auto_queue_accounts: list[str] = field(default_factory=list)
     # Engine
     stockfish_path: str = field(default_factory=default_stockfish)
     threads: int = 4  # benchmarked: 8 threads (hyperthreading) was no faster than 4 on this CPU
@@ -143,6 +144,8 @@ class Settings:
             log.debug("Ignoring unknown settings: %s", ", ".join(unknown))
         s = cls(**{k: v for k, v in data.items() if k in known})
         s.normalise_accounts()
+        if "auto_queue_accounts" not in data and data.get("auto_queue_new", True) and s.main_account:
+            s.auto_queue_accounts = [s.main_account]  # settings from when only the main account could be queued
         return s
 
     @property
@@ -154,8 +157,8 @@ class Settings:
     def main_account(self) -> str:
         return self.accounts[0] if self.accounts else ""
 
-    def is_main(self, username: str) -> bool:
-        return bool(username) and username.lower() == self.main_account.lower()
+    def auto_queues(self, username: str) -> bool:
+        return username.lower() in (a.lower() for a in self.auto_queue_accounts)
 
     def normalise_accounts(self) -> None:
         """No duplicates (case-insensitive); the active account is always in the list."""
@@ -170,6 +173,7 @@ class Settings:
         self.accounts = out
         if not any(a.lower() == self.username.lower() for a in out):
             self.username = out[0] if out else ""
+        self.auto_queue_accounts = [a for a in out if self.auto_queues(a)]
 
     def save(self) -> None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -177,4 +181,4 @@ class Settings:
         log.debug("Settings saved to %s", SETTINGS_FILE)
 
     def copy(self) -> "Settings":
-        return Settings(**asdict(self))  # asdict deep-copies the accounts list
+        return Settings(**asdict(self))  # asdict deep-copies the lists

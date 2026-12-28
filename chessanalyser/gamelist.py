@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QRectF, QSettings, QSize, QTimer, Qt, Signal
@@ -60,10 +61,15 @@ def _month_of(g: dict) -> str:
     return datetime.fromtimestamp(g.get("end_time", 0)).strftime("%Y/%m")
 
 
+def _seen_key(user: str) -> str:
+    """Database key: end time of the account's newest game at the last check for new ones."""
+    return f"seen_until:{user.lower()}"
+
+
 class GameListPanel(QWidget):
     game_selected = Signal(dict)  # click / Enter: open for analysis
     open_at = Signal(dict, int)  # click on a row's eval graph: open at that ply
-    new_games = Signal(list)  # games played since the last check, newest first
+    new_games = Signal(str, list)  # account, its games played since the last check (newest first)
     board_requested = Signal()  # "Analysis board" button
     stats_requested = Signal()  # "Stats" button
     account_chosen = Signal(str)  # account drop-down: switch to this account
@@ -80,6 +86,8 @@ class GameListPanel(QWidget):
         self.games: dict[str, dict] = {}  # url -> game
         self.offline = False
         self._tasks: set[Task] = set()
+        self.auto_queue: list[str] = []  # accounts to check for new games even when another one is shown
+        self._other_checks: dict[str, Task] = {}  # running checks of accounts that aren't shown
         self._generation = 0  # bumps on reload so stale replies are ignored
 
         self.title = QLabel()
@@ -259,7 +267,7 @@ class GameListPanel(QWidget):
     def _next(self) -> None:
         if not self.month_queue:
             self._update_status()
-            self._check_new()
+            self._check_new(self.username, list(self.games.values()))
             return
         ym = self.month_queue.pop(0)
         cached = self.db.get_month(self.username, ym)
@@ -306,7 +314,8 @@ class GameListPanel(QWidget):
             self.refresh_timer.stop()
 
     def refresh(self) -> None:
-        """Fetch the current month again and add games that aren't listed yet."""
+        """Fetch the current month again and add games that aren't listed yet; check the other accounts too."""
+        self.check_others()
         if not self.username:
             return
         if not self.loaded or self._tasks:
@@ -338,7 +347,7 @@ class GameListPanel(QWidget):
                 self.games.update((g["url"], g) for g in complete)
                 self._fill_tree()  # one may turn out to be unrated, which can be filtered out
             self._update_status()
-            self._check_new()
+            self._check_new(self.username, list(self.games.values()))
 
         def failed(error: str) -> None:
             self._update_status()
@@ -346,19 +355,56 @@ class GameListPanel(QWidget):
 
         self._run(lambda: chesscom.fetch_month(user, ym), done, failed, f"new games of {user}")
 
-    def _check_new(self) -> None:
+    def check_others(self) -> None:
+        """Look for new games of the auto-queue accounts that aren't shown (the list checks the one that is)."""
+        for user in self.auto_queue:
+            if user.lower() != self.username.lower() and user.lower() not in self._other_checks:
+                self._check_other(user)
+
+    def _check_other(self, user: str) -> None:
+        cur = chesscom.current_month()
+        months, games = [cur], []
+        mark = self.db.get_meta(_seen_key(user))
+        if mark is not None and datetime.fromtimestamp(float(mark), timezone.utc).strftime("%Y/%m") < cur:
+            # last month may have had more games after the last check
+            prev = chesscom.previous_month(cur)
+            cached = self.db.get_month(user, prev)
+            if cached and chesscom.month_is_final(prev, cached[1]):
+                games += cached[0]
+            else:
+                months.insert(0, prev)
+        log.info("Checking for new games of %r (not shown)", user)
+
+        def done(fetched: list[tuple[str, list[dict]]]) -> None:
+            for ym, month in fetched:
+                games.extend(self.db.put_month(user, ym, month))
+            self._check_new(user, [g for g in games if g.get("rules") == "chess" and "pgn" in g])
+
+        # not _run: these must survive an account switch, and not hold up the list's own refresh
+        task = Task(lambda: [(ym, chesscom.fetch_month(user, ym)) for ym in months], f"new games of {user}")
+        task.done.connect(done)  # after a failure (logged by the task) the next check tries again
+        task.ended.connect(lambda: self._other_checks.pop(user.lower(), None))
+        self._other_checks[user.lower()] = task
+        task.start()
+
+    def ignore_games_until_now(self, user: str) -> None:
+        """Auto-queue was just turned on: only games that end from now on count as new."""
+        log.info("Games of %r count as new from now on", user)
+        self.db.set_meta(_seen_key(user), str(time.time()))
+
+    def _check_new(self, user: str, games: list[dict]) -> None:
         """Games newer than the last check go to new_games. The very first check only sets the mark."""
-        if not self.games:
+        if not games:
             return
-        key = f"seen_until:{self.username.lower()}"
-        newest = max(g.get("end_time", 0) for g in self.games.values())
+        key = _seen_key(user)
+        newest = max(g.get("end_time", 0) for g in games)
         mark = self.db.get_meta(key)
         if mark is not None:
-            new = [g for g in self.games.values() if g.get("end_time", 0) > float(mark)]
+            new = [g for g in games if g.get("end_time", 0) > float(mark)]
             new.sort(key=lambda g: g.get("end_time", 0), reverse=True)
             if new:
-                log.info("%d new game(s) of %r since the last check", len(new), self.username)
-                self.new_games.emit(new)
+                log.info("%d new game(s) of %r since the last check", len(new), user)
+                self.new_games.emit(user, new)
         if mark is None or newest > float(mark):
             self.db.set_meta(key, str(newest))
 
@@ -734,8 +780,8 @@ class QueuePanel(QWidget):
         row2.addWidget(clear_btn)
 
         hint = QLabel("Tick games in the list to queue them. Each account has its own queue: "
-                      "the active account's runs first, then the others'. Only the main account's new games are "
-                      "added (at the front) automatically. Progress is saved after every position.")
+                      "the active account's runs first, then the others'. New games are added (at the front) "
+                      "automatically for the accounts ticked in Settings → Account. Progress is saved after every position.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(placeholder-text); font-size: 90%;")
 

@@ -157,6 +157,24 @@ class BatchManager(QObject):
     def runs_other_account(self) -> bool:
         return self.worker is not None and self.current_account.lower() != self.account.lower()
 
+    def add_for(self, account: str, games: list[dict]) -> None:
+        """Put new games at the front of any account's queue. An account that isn't active waits for its turn."""
+        if account.lower() == self.account.lower():
+            self.add(games, front=True)
+            return
+        if not games:
+            return
+        self.db.queue_add(account, games, front=True)
+        log.info("Queued %d game(s) at the front for %r (not active), %d in its queue", len(games), account,
+                 self.db.queue_count(account))
+        log.debug("Queued: %s", [g["url"] for g in games])
+        if self.worker is not None and self.current_account.lower() == account.lower() \
+                and self.current_url != games[0]["url"]:
+            log.info("A game went to the front: switching to it")
+            self._stop_worker()
+        self.changed.emit()
+        self._schedule()
+
     def add(self, games: list[dict], front: bool = False) -> None:
         if not games:
             return

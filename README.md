@@ -66,7 +66,7 @@ Right-click a variation move to delete it.
   account's queue runs first; when it is empty, the other accounts' queues follow (main account first, then in the
   order of the settings). Adding games to the active account, or switching to an account with queued games,
   interrupts another account's game, which later resumes where it stopped. A removed account's queue waits until you
-  add the account back. Only the main account's new games are queued automatically.
+  add the account back.
 - Stats (button on the game list, or Ctrl+T) of the active account, with filters for time control, rated/unrated and
   period. Click a bar, number or opening to list its games, and a game to open it:
   - Overview: ratings, records and puzzles from chess.com, rating over time, streaks, best win, games per month.
@@ -82,7 +82,9 @@ Right-click a variation move to delete it.
 - Batch queue (foldable panel on the game list): tick games, or right-click for bulk options, to have them
   deep-analysed in the background while the app is open. The queue is stored in the database (it survives
   restarts and reboots) and every finished position is saved, so nothing is lost when it's interrupted.
-  New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front.
+  New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front of their
+  account's queue, for the accounts ticked in Settings → Account (at first, only the first account you add). Ticked
+  accounts are checked even while another one is active. Only games that end after you tick an account are queued.
   A game you just finished can be missing from chess.com's game list for up to a day or so; the app then takes it from
   chess.com's PGN download. Until the list has it, it counts as rated, as the PGN doesn't say.
   The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own. If Stockfish fails,

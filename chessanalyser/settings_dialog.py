@@ -11,8 +11,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout,
-    QWidget,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .board import DRAW_ARROWS, BoardWidget
@@ -85,6 +85,8 @@ class SettingsDialog(QDialog):
         self.accounts = QListWidget()
         self.accounts.setMaximumHeight(110)
         self._accounts = list(s.accounts)
+        self._auto_queue = {a.lower() for a in s.auto_queue_accounts}
+        self.accounts.itemChanged.connect(self._account_ticked)
         self._fill_accounts()
         add = QPushButton("Add…")
         add.clicked.connect(self._add_account)
@@ -101,20 +103,19 @@ class SettingsDialog(QDialog):
         row.addLayout(btns)
         form.addRow("chess.com accounts", row)
         form.addRow(_note(
+            "Tick an account to queue its new games for analysis automatically (at the front of its queue), also "
+            "while another account is active. Only games that end after you tick it are queued."))
+        form.addRow(_note(
             "Switch account with the drop-down above the game list. Each account keeps its games, "
             "analysis and batch queue; removing an account here keeps them too, so "
             "adding it back restores everything. The active account's queue runs first, then the others' in "
-            "this order. Only the main account's new games are queued "
-            "automatically. Games are read from chess.com's public API; no password needed."))
+            "this order. Games are read from chess.com's public API; no password needed."))
         self.refresh_min = QSpinBox()
         self.refresh_min.setRange(0, 240)
         self.refresh_min.setSuffix(" min")
         self.refresh_min.setSpecialValueText("off")
         self.refresh_min.setValue(s.auto_refresh_min)
         form.addRow("Check for new games every", self.refresh_min)
-        self.auto_queue = QCheckBox("Queue the main account's new games for analysis automatically (at the front)")
-        self.auto_queue.setChecked(s.auto_queue_new)
-        form.addRow(self.auto_queue)
         tabs.addTab(page, "Account")
 
         # --- Engine -----------------------------------------------------------------
@@ -453,10 +454,22 @@ class SettingsDialog(QDialog):
 
     # --- accounts -----------------------------------------------------------------
     def _fill_accounts(self) -> None:
+        self.accounts.blockSignals(True)  # filling isn't ticking
         self.accounts.clear()
         for i, a in enumerate(self._accounts):
             tags = [t for t, on in (("main", i == 0), ("active", a.lower() == self.active.lower())) if on]
-            self.accounts.addItem(f"{a}  ({', '.join(tags)})" if tags else a)
+            item = QListWidgetItem(f"{a}  ({', '.join(tags)})" if tags else a)
+            item.setToolTip("Ticked: new games are queued for analysis automatically")
+            item.setCheckState(Qt.CheckState.Checked if a.lower() in self._auto_queue else Qt.CheckState.Unchecked)
+            self.accounts.addItem(item)
+        self.accounts.blockSignals(False)
+
+    def _account_ticked(self, item: QListWidgetItem) -> None:
+        name = self._accounts[self.accounts.row(item)].lower()
+        if item.checkState() == Qt.CheckState.Checked:
+            self._auto_queue.add(name)
+        else:
+            self._auto_queue.discard(name)
 
     def _add_account(self) -> None:
         name, ok = QInputDialog.getText(self, "Add account", "chess.com username:")
@@ -467,6 +480,8 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Add account", "A chess.com username has no spaces.")
             return
         if not any(a.lower() == name.lower() for a in self._accounts):
+            if not self._accounts:
+                self._auto_queue.add(name.lower())
             self._accounts.append(name)
         if not self.active:
             self.active = name
@@ -477,6 +492,7 @@ class SettingsDialog(QDialog):
         if row < 0:
             return
         removed = self._accounts.pop(row)
+        self._auto_queue.discard(removed.lower())
         if removed.lower() == self.active.lower():
             self.active = self._accounts[0] if self._accounts else ""
         self._fill_accounts()
@@ -514,7 +530,7 @@ class SettingsDialog(QDialog):
             accounts=list(self._accounts),
             username=self.active,
             auto_refresh_min=self.refresh_min.value(),
-            auto_queue_new=self.auto_queue.isChecked(),
+            auto_queue_accounts=[a for a in self._accounts if a.lower() in self._auto_queue],
             stockfish_path=self.sf_path.text().strip(),
             threads=self.threads.value(),
             hash_mb=self.hash.value(),

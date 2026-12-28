@@ -172,6 +172,7 @@ class MainWindow(QMainWindow):
         self.stats.game_chosen.connect(self._open_from_stats)
         self.batch.game_done.connect(self.stats.game_analysed)
         self._sync_accounts()
+        self.games.check_others()
 
         # ---- screen 2: analysis
 
@@ -427,6 +428,9 @@ class MainWindow(QMainWindow):
         log.info("Settings changed: %s", ", ".join(changes) or "nothing")
         engine_changed = (new.stockfish_path, new.threads, new.hash_mb) != \
             (self.settings.stockfish_path, self.settings.threads, self.settings.hash_mb)
+        for a in new.auto_queue_accounts:
+            if not self.settings.auto_queues(a):
+                self.games.ignore_games_until_now(a)
         self.settings = new
         new.save()
         self._apply_settings()
@@ -1053,6 +1057,7 @@ class MainWindow(QMainWindow):
     def _sync_accounts(self) -> None:
         s = self.settings
         self.games.set_accounts(s.accounts, s.username, s.main_account)
+        self.games.auto_queue = list(s.auto_queue_accounts)
         self.stats.set_accounts(s.accounts, s.username)
 
     def switch_account(self, name: str) -> None:
@@ -1076,18 +1081,20 @@ class MainWindow(QMainWindow):
         existing = next((a for a in self.settings.accounts if a.lower() == name.lower()), None)
         if existing is None:
             log.info("Account %r added", name)
+            if not self.settings.accounts:
+                self.settings.auto_queue_accounts = [name]
             self.settings.accounts.append(name)  # the first account added becomes the main one
             existing = name
         self.switch_account(existing)
 
     # ================================================================ batch
-    def _new_games(self, games: list[dict]) -> None:
-        # only the main account's new games are queued automatically; the list may have
-        # switched account while the check ran, so the games' account is checked too
-        if self.settings.auto_queue_new and self.settings.is_main(self.games.username) \
-                and self.settings.is_main(self.batch.account):
-            self.batch.add(games, front=True)
-            self.statusBar().showMessage(f"{len(games)} new game(s) queued for analysis.", 6000)
+    def _new_games(self, account: str, games: list[dict]) -> None:
+        """account isn't always the active one: the others are checked in the background."""
+        if not self.settings.auto_queues(account):
+            return
+        self.batch.add_for(account, games)
+        whose = "" if account.lower() == self.settings.username.lower() else f" of {account}"
+        self.statusBar().showMessage(f"{len(games)} new game(s){whose} queued for analysis.", 6000)
 
     def _batch_position(self, url: str, epd: str) -> None:
         """The batch stored a position of the game that is open: show it."""
