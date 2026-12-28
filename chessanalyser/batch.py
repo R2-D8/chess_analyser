@@ -28,13 +28,18 @@ from .engine import GameAnalysisWorker
 
 USER, MANUAL, LIVE, ERROR = "user", "manual", "live", "error"  # pause reasons
 
+# Longest search of one position, in seconds. Now and then a search to a fixed depth hardly gets anywhere (seen in
+# rook endgames, and in the 2nd-best check): one held up the queue for over two hours. What it found so far is kept.
+MAX_DEEP_TIME = 120.0
+MAX_ALT_TIME = 20.0
+
 log = logging.getLogger(__name__)
 
 
 def deep_limit(s: Settings) -> chess.engine.Limit:
     if s.analysis_mode == "time":
         return chess.engine.Limit(time=float(s.analysis_time))
-    return chess.engine.Limit(depth=int(s.analysis_depth))
+    return chess.engine.Limit(depth=int(s.analysis_depth), time=MAX_DEEP_TIME)
 
 
 def deep_done(entry: tuple[int, list] | None, s: Settings) -> bool:
@@ -48,7 +53,8 @@ def deep_done(entry: tuple[int, list] | None, s: Settings) -> bool:
 
 def alt_limit(s: Settings) -> chess.engine.Limit:
     """The 2nd-best check is a short search: it only has to tell 'only good move' from 'one of several'."""
-    return chess.engine.Limit(depth=min(14, s.analysis_depth) if s.analysis_mode == "depth" else 14)
+    return chess.engine.Limit(depth=min(14, s.analysis_depth) if s.analysis_mode == "depth" else 14,
+                              time=MAX_ALT_TIME)
 
 
 def plan_game(boards: list[chess.Board], stored: dict, s: Settings) -> tuple[list[dict], list[str]]:

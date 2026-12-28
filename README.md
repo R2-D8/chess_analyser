@@ -87,6 +87,8 @@ Right-click a variation move to delete it.
   accounts are checked even while another one is active. Only games that end after you tick an account are queued.
   A game you just finished can be missing from chess.com's game list for up to a day or so; the app then takes it from
   chess.com's PGN download. Until the list has it, it counts as rated, as the PGN doesn't say.
+  With analysis by depth, a position gets at most 2 minutes (and 20 seconds for the extra check of the second-best
+  move), as Stockfish can get stuck on one; the best result so far is kept.
   The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own. If Stockfish fails,
   it stops and the panel says why; Resume, changing the settings or restarting the app tries again.
 - Move badges, chess.com style (default): Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy,

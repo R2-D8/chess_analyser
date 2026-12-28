@@ -219,12 +219,18 @@ class GameAnalysisWorker(QThread):
 
     def _search(self, engine, board, limit, multipv, root_moves=None) -> list | None:
         """Streamed search, so cancel (pause) takes effect at once. None if cancelled."""
+        started = time.monotonic()
         with engine.analysis(board, limit, multipv=multipv, root_moves=root_moves) as search:
             for _info in search:
                 if self._cancel:
                     search.stop()
                     break
             infos = list(search.multipv)
+        took = time.monotonic() - started
+        if not self._cancel and limit.depth and limit.time and took >= limit.time:
+            log.warning("%s: %s search stopped at its %g s limit, depth %s of %d: %s", self.name,
+                        "2nd-best" if root_moves else "main", limit.time,
+                        infos[0].get("depth") if infos else None, limit.depth, board.fen())
         return None if self._cancel else infos
 
 
