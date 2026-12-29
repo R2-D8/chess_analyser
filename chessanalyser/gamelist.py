@@ -216,9 +216,15 @@ class GameListPanel(QWidget):
                                 "or Settings (Ctrl+,).")
             return
         self.title.setText(self.username)
-        self.status.setText("Loading games…")
         user = self.username
-        log.info("Loading the game list of %r", user)
+        # the stored games show at once; chess.com, which can take seconds, then only adds to them
+        cur = chesscom.current_month()
+        for ym in (cur, chesscom.previous_month(cur)):
+            cached = self.db.get_month(user, ym)
+            if cached:
+                self._add_month(ym, cached[0])
+        log.info("Loading the game list of %r (%d stored game(s) shown meanwhile)", user, len(self.games))
+        self._loading_status("Loading games…")
         self._run(lambda: chesscom.list_archives(user), self._got_archives, self._archives_failed,
                   f"month list of {user}")
 
@@ -230,6 +236,10 @@ class GameListPanel(QWidget):
         task.ended.connect(lambda: self._tasks.discard(task))
         self._tasks.add(task)
         task.start()
+
+    def _loading_status(self, text: str) -> None:
+        """While loading; if stored games are shown already, chess.com is only checked for more."""
+        self.status.setText(f"{len(self.games)} games — checking for new games…" if self.games else text)
 
     def _got_archives(self, archives: list[str]) -> None:
         self.archives = archives
@@ -272,21 +282,29 @@ class GameListPanel(QWidget):
         ym = self.month_queue.pop(0)
         cached = self.db.get_month(self.username, ym)
         if cached and (self.offline or chesscom.month_is_final(ym, cached[1])):
-            self._add_month(ym, cached[0])
+            if ym not in self.loaded:
+                self._add_month(ym, cached[0])
             self._next()
             return
-        self.status.setText(f"Loading {ym}…")
+        if ym in self.loaded:
+            self._loading_status(f"Loading {ym}…")
+        else:
+            self.status.setText(f"Loading {ym}…")
         user = self.username
 
         def done(games: list[dict]) -> None:
             games = self.db.put_month(user, ym, games)
-            self._add_month(ym, games)
+            if self.loaded and ym >= min(self.loaded):
+                self._merge_month(ym, games)
+            else:
+                self._add_month(ym, games)
             self._next()
 
         def failed(error: str) -> None:
             if cached:
                 log.info("Using the stored copy of %s", ym)
-                self._add_month(ym, cached[0])
+                if ym not in self.loaded:
+                    self._add_month(ym, cached[0])
             else:
                 self.status.setText(f"Could not load {ym}: {error}")
             self._next()
@@ -300,7 +318,7 @@ class GameListPanel(QWidget):
         text = f"{n} games (months: {months})" if shown == n else f"{shown} of {n} games shown (months: {months})"
         if self.offline:
             text += " — offline, showing cached games"
-        if not n and not self.loaded:
+        if not n and self.loaded in ([], [chesscom.current_month()]):
             text = "No games this month or last month."
         self.status.setText(text)
         self.more.setEnabled(self._older_month() is not None)
@@ -330,22 +348,7 @@ class GameListPanel(QWidget):
         self.status.setText("Checking for new games…")
 
         def done(games: list[dict]) -> None:
-            games = self.db.put_month(user, ym, games)
-            if ym not in self.loaded:
-                self.loaded.append(ym)
-            fresh = sorted((g for g in games if g["url"] not in self.games and g.get("rules") == "chess"
-                            and "pgn" in g), key=lambda g: g.get("end_time", 0))
-            log.info("%d game(s) not listed yet", len(fresh))
-            for g in fresh:  # oldest first, each inserted at the top -> newest ends up first
-                self.games[g["url"]] = g
-                if self._shown(g):
-                    self.tree.insertItem(0, self._make_item(g))
-            # games first taken from the PGN download: the list has their full record now
-            complete = [g for g in games if not g.get("from_pgn") and self.games.get(g["url"], {}).get("from_pgn")]
-            if complete:
-                log.info("Full record arrived for %s", [g["url"] for g in complete])
-                self.games.update((g["url"], g) for g in complete)
-                self._fill_tree()  # one may turn out to be unrated, which can be filtered out
+            self._merge_month(ym, self.db.put_month(user, ym, games))
             self._update_status()
             self._check_new(self.username, list(self.games.values()))
 
@@ -354,6 +357,27 @@ class GameListPanel(QWidget):
             self.status.setText(self.status.text() + f" — refresh failed: {error}")
 
         self._run(lambda: chesscom.fetch_month(user, ym), done, failed, f"new games of {user}")
+
+    def _merge_month(self, ym: str, games: list[dict]) -> None:
+        """Add a newly fetched month's games that aren't listed yet."""
+        if ym not in self.loaded:
+            self.loaded.append(ym)
+        newest = max((g.get("end_time", 0) for g in self.games.values()), default=0)
+        fresh = sorted((g for g in games if g["url"] not in self.games and g.get("rules") == "chess"
+                        and "pgn" in g), key=lambda g: g.get("end_time", 0))
+        log.info("%s: %d game(s) not listed yet", ym, len(fresh))
+        # games first taken from the PGN download: the list has their full record now
+        complete = [g for g in games if not g.get("from_pgn") and self.games.get(g["url"], {}).get("from_pgn")]
+        if complete:
+            log.info("Full record arrived for %s", [g["url"] for g in complete])
+        self.games.update((g["url"], g) for g in fresh + complete)
+        # a completed game may turn out to be unrated, which can be filtered out; older games belong further down
+        if complete or (fresh and fresh[0].get("end_time", 0) < newest):
+            self._fill_tree()
+            return
+        for g in fresh:  # oldest first, each inserted at the top -> newest ends up first
+            if self._shown(g):
+                self.tree.insertItem(0, self._make_item(g))
 
     def check_others(self) -> None:
         """Look for new games of the auto-queue accounts that aren't shown (the list checks the one that is)."""

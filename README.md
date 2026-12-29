@@ -55,7 +55,8 @@ Right-click a variation move to delete it.
 
 - Game-list screen: your recent games (current + previous month, "Load older month" for more), via chess.com's
   public API. Each row shows result, accuracy and a small eval graph; click a row to open it, or click the
-  graph to open it at that move (← Games or Esc goes back).
+  graph to open it at that move (← Games or Esc goes back). Games the app already has show at once at startup and
+  when you switch accounts; new ones are added when chess.com has answered.
 - "Analyse game": a quick shallow pass over the whole game first, then the deep pass refines each move.
   Only Stockfish's best line is stored per position; extra lines (for 2–3 arrows) are computed live when
   you look at a position, then stored too. If you move on before they're finished, the lines found so far are
@@ -85,8 +86,11 @@ Right-click a variation move to delete it.
   New games (found at startup, on Refresh, and by the automatic check every N minutes) go to the front of their
   account's queue, for the accounts ticked in Settings → Account (at first, only the first account you add). Ticked
   accounts are checked even while another one is active. Only games that end after you tick an account are queued.
-  A game you just finished can be missing from chess.com's game list for up to a day or so; the app then takes it from
-  chess.com's PGN download. Until the list has it, it counts as rated, as the PGN doesn't say.
+  A game you just finished can be missing from chess.com's monthly game list for up to a day or so. The app then takes
+  it from chess.com's lists per time control, which are up to date, for the three time controls you played last
+  (about 1.5 MB per check for 2,000 games). The first game at another time control, and daily games, can still take
+  a while; some come earlier through chess.com's PGN download, and those count as rated until the list has them,
+  as the PGN doesn't say.
   With analysis by depth, a position gets at most 2 minutes (and 20 seconds for the extra check of the second-best
   move), as Stockfish can get stuck on one; the best result so far is kept.
   The batch pauses while "Analyse game" runs or the live engine thinks, then resumes on its own. If Stockfish fails,

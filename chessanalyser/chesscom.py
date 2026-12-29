@@ -14,6 +14,7 @@ PLAYER = "https://api.chess.com/pub/player/{user}"
 API = PLAYER + "/games"
 HEADERS = {"User-Agent": "chess-analyser-desktop/0.1 (personal game review tool)"}
 TIMEOUT = 20
+LIVE_CONTROLS = 3  # so many time controls, the last ones played, are checked for games the month's list lacks
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +47,8 @@ def _get(url: str) -> requests.Response:
 
 
 def list_archives(username: str) -> list[str]:
-    """Months with games, oldest first, as 'YYYY/MM'."""
+    """Months with games, oldest first, as 'YYYY/MM'. The current month is always there (if there are any), as
+    chess.com's list can be days old and so lack a month that just began."""
     r = _get(API.format(user=username.lower()) + "/archives")
     if r.status_code == 404:
         raise ValueError(f"chess.com user '{username}' not found")
@@ -56,18 +58,22 @@ def list_archives(username: str) -> list[str]:
         m = re.search(r"/(\d{4})/(\d{2})$", url)
         if m:
             out.append(f"{m.group(1)}/{m.group(2)}")
+    if out and current_month() not in out:
+        out.append(current_month())
     return sorted(out)
 
 
 def fetch_month(username: str, ym: str) -> list[dict]:
-    """The month's games. chess.com can take a day to add a finished game to this list, while its PGN download
-    already has it: for a month that can still change, games missing from the list are taken from there."""
+    """The month's games. chess.com can take a day to add a finished game to this list. For a month that can still
+    change, missing games are taken from its lists per time control, which are up to date, and then from the
+    month's PGN download, which is sometimes ahead of the list."""
     url = f"{API.format(user=username.lower())}/{ym}"
     r = _get(url)
     r.raise_for_status()
     games = r.json().get("games", [])
     if month_is_final(ym, time.time()):
         return games
+    games = games + _live_games(username, ym, games)
     try:
         r = _get(url + "/pgn")
         r.raise_for_status()
@@ -79,6 +85,60 @@ def fetch_month(username: str, ym: str) -> list[dict]:
         log.info("%d game(s) of %s are only in the PGN download so far: %s", len(missing), ym,
                  [g["url"] for g in missing])
     return games + missing
+
+
+def _live_games(username: str, ym: str, games: list[dict]) -> list[dict]:
+    """Games of the month that aren't in `games`, from the lists per time control. Such a list holds every game
+    ever played at that control (over 1 MB for thousands of games), so only the last ones played are checked."""
+    base = API.format(user=username.lower())
+    known = {g.get("uuid") for g in games}
+    recent = games
+    if len(games) < 20:  # the month just began: the controls played before it count too
+        try:
+            r = _get(f"{base}/{previous_month(ym)}")
+            r.raise_for_status()
+            recent = games + r.json().get("games", [])
+        except Exception:  # noqa: BLE001
+            log.exception("Could not get the time controls played before %s", ym)
+    controls = []
+    for g in sorted(recent, key=lambda g: g.get("end_time", 0), reverse=True):
+        control = g.get("time_control", "")
+        if g.get("rules") == "chess" and re.fullmatch(r"\d+(\+\d+)?", control) and control not in controls:
+            controls.append(control)  # not daily games ('1/86400')
+    out = []
+    for control in controls[:LIVE_CONTROLS]:
+        seconds, _, increment = control.partition("+")
+        try:
+            r = _get(f"{base}/live/{seconds}/{increment or 0}")
+            r.raise_for_status()
+            listed = r.json().get("games", [])
+        except Exception:  # noqa: BLE001
+            log.exception("Could not check the %s games for newer ones", control)  # the other sources will do
+            continue
+        for g in listed:
+            if g.get("rules") != "chess" or "pgn" not in g or _month(g.get("end_time", 0)) != ym:
+                continue
+            try:
+                full = _complete_live(g)
+            except (KeyError, ValueError) as e:
+                log.warning("Skipping %s from the %s games: %r", g.get("url"), control, e)
+                continue
+            if full["uuid"] not in known:
+                known.add(full["uuid"])
+                out.append(full)
+    if out:
+        log.info("%d game(s) of %s are not in the month's list yet: %s", len(out), ym, [g["url"] for g in out])
+    return out
+
+
+def _complete_live(g: dict) -> dict:
+    """A game of a time control's list, with the fields only the month's list has. Marked 'early'."""
+    headers = dict(_HEADER.findall(g["pgn"]))
+    game = chess.pgn.read_game(io.StringIO(g["pgn"]))
+    if game is None or game.errors:
+        raise ValueError("unreadable moves")
+    return {**g, "uuid": headers["Link"].rsplit("/", 1)[-1], "early": True, "tcn": _tcn(game),
+            "initial_setup": headers.get("FEN", "")}
 
 
 def _missing_games(text: str, known: set[str | None]) -> list[dict]:
@@ -148,12 +208,15 @@ def _tcn(game: chess.pgn.Game) -> str:
 
 def merge_month(games: list[dict], stored: list[dict]) -> list[dict]:
     """A newly fetched month, given the stored copy. A game first seen in the PGN download has another address
-    than in the list. It keeps the first one, as the queue and analysis are stored under it; and it stays if
-    this fetch doesn't have it (the PGN download failed)."""
+    than in the list. It keeps the first one, as the queue and analysis are stored under it. Games that weren't in
+    the month's list yet stay if this fetch doesn't have them (another download failed)."""
     urls = {g["uuid"]: g["url"] for g in stored if g.get("uuid")}
     have = {g.get("uuid") for g in games}
+    # the PGN download knows less about a game than the list of its time control
+    early = {g["uuid"]: g for g in stored if g.get("early")}
+    games = [early.get(g["uuid"], g) if g.get("from_pgn") else g for g in games]
     return [{**g, "url": urls.get(g.get("uuid"), g["url"])} for g in games] \
-        + [g for g in stored if g.get("from_pgn") and g["uuid"] not in have]
+        + [g for g in stored if (g.get("from_pgn") or g.get("early")) and g["uuid"] not in have]
 
 
 def fetch_profile(username: str) -> dict:
@@ -181,9 +244,12 @@ def previous_month(ym: str) -> str:
     return f"{year:04d}/{month:02d}"
 
 
+def _month(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y/%m")
+
+
 def current_month() -> str:
-    now = datetime.now(timezone.utc)
-    return f"{now.year:04d}/{now.month:02d}"
+    return _month(time.time())
 
 
 # --- helpers for displaying a game ------------------------------------------
