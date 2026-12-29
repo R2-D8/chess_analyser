@@ -58,6 +58,7 @@ Right-click a variation move to delete it.
   graph to open it at that move (← Games or Esc goes back). Games the app already has show at once at startup and
   when you switch accounts; new ones are added when chess.com has answered.
 - "Analyse game": a quick shallow pass over the whole game first, then the deep pass refines each move.
+  Positions already analysed (e.g. by the batch queue) are skipped; the progress bar counts them as done.
   Only Stockfish's best line is stored per position; extra lines (for 2–3 arrows) are computed live when
   you look at a position, then stored too. If you move on before they're finished, the lines found so far are
   kept (from depth 12) and shown next time, while the engine continues to the full depth.

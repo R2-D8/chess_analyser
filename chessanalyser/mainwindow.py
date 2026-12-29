@@ -932,9 +932,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(lambda e: (state.__setitem__("failed", True), self._engine_failed(e)))
         worker.finished.connect(lambda: self._analysis_finished(worker, url, desc, state["failed"]))
         self.worker = worker
-        self.progress.setRange(0, len(passes[0][2]))
-        self.progress.setValue(0)
-        self.progress.setFormat(f"{passes[0][0]}: %v / %m")
+        self._show_progress(passes[0][0], 0, len(passes[0][2]))
         self.progress.setVisible(True)
         self.analyse_btn.setText("Cancel")
         worker.start()
@@ -1003,9 +1001,15 @@ class MainWindow(QMainWindow):
 
     def _analysis_progress(self, name: str, done: int, total: int) -> None:
         if self.sender() is self.worker:
-            self.progress.setFormat(f"{name}: %v / %m")
-            self.progress.setMaximum(total)
-            self.progress.setValue(done)
+            self._show_progress(name, done, total)
+
+    def _show_progress(self, name: str, done: int, todo: int) -> None:
+        """Counts over the whole game, like the batch panel: positions analysed earlier (e.g. by the queue) are
+        skipped, and counting only the rest looked like starting over."""
+        total = max(todo, sum(not self.info[id(n)].board.is_game_over() for n in self.mainline))
+        self.progress.setRange(0, total)
+        self.progress.setValue(total - todo + done)
+        self.progress.setFormat(f"{name}: %v / %m")
 
     def _analysis_finished(self, worker: GameAnalysisWorker, url: str, desc: str, failed: bool) -> None:
         worker.wait()  # "finished" fires just before the thread ends: don't drop a QThread still exiting
